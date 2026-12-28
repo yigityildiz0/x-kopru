@@ -298,7 +298,7 @@ Chrome arada bir geliştirici modundaki eklentileri hatırlatabilir. Mağazadan 
 
 ### 4. Asistanını bağla
 
-2. adımdaki PowerShell penceresinde kal. Aşağıdaki `$PWD`, içinde bulunduğun klasörün yerine geçer, bu yüzden satırları olduğu gibi yapıştırabilirsin.
+2\. adımdaki PowerShell penceresinde kal. Aşağıdaki `$PWD`, içinde bulunduğun klasörün yerine geçer, bu yüzden satırları olduğu gibi yapıştırabilirsin.
 
 | İstemci | Yapılacak |
 |---|---|

@@ -13,7 +13,7 @@ Let your AI assistant read and post on X (Twitter) with your own account, with n
 *Köprü* is Turkish for *bridge*. One end is your AI assistant, the other end is the X session already open in your Chrome.
 
 ```mermaid
-flowchart LR
+flowchart TD
     U(["You<br/>'Draft a post about this photo'"]) --> A["AI assistant<br/>Claude, Codex, Cursor..."]
     A -->|"MCP"| S["x-kopru.exe<br/>checks approval, limits, account"]
     S -->|"127.0.0.1:48242<br/>stays on this computer"| E["Chrome extension"]
@@ -501,7 +501,7 @@ Yapay zekâ asistanın X'i (Twitter) senin hesabınla okusun, gönderilerini haz
 Köprünün bir ucunda asistanın, öbür ucunda Chrome'da zaten açık olan X oturumun durur.
 
 ```mermaid
-flowchart LR
+flowchart TD
     U(["Sen<br/>'Bu fotoğraf için gönderi hazırla'"]) --> A["Yapay zekâ asistanı<br/>Claude, Codex, Cursor..."]
     A -->|"MCP"| S["x-kopru.exe<br/>onayı, sınırı, hesabı denetler"]
     S -->|"127.0.0.1:48242<br/>bu bilgisayardan çıkmaz"| E["Chrome eklentisi"]
@@ -631,7 +631,7 @@ On dakika kadar ayır. Her adımın ayrıntısı [KURULUM.md](KURULUM.md#turkce)
 
 **4. adım: Asistanını bağla**
 
-2. adımda açtığın PowerShell penceresine dön; hâlâ `x-kopru` klasöründesin.
+2\. adımda açtığın PowerShell penceresine dön; hâlâ `x-kopru` klasöründesin.
 
 <details open>
 <summary><b>Claude Code</b></summary>
