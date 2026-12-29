@@ -3,7 +3,7 @@
 **English** · [Türkçe](#turkce)
 
 <p align="center">
-  <img src="gorseller/kapak-x-kopru-en.png" alt="X Köprüsü cover: a white bridge on black. Post, schedule and read from your AI assistant, with your own session and no API key" width="100%">
+  <img src="gorseller/kapak-x-kopru-en.png" alt="X Köprüsü cover: Read and post on X with your AI assistant." width="100%">
 </p>
 
 # <img src="gorseller/logo-x-kopru.png" width="36" height="36" alt="X Köprüsü logo"> X Köprüsü
@@ -488,7 +488,7 @@ These tests use a made-up X page. Passing them does not prove that the live site
 [English](#english) · **Türkçe**
 
 <p align="center">
-  <img src="gorseller/kapak-x-kopru-tr.png" alt="X Köprüsü kapağı: siyah zeminde beyaz bir köprü. Yapay zekâdan paylaş, planla, oku; kendi oturumunla, API anahtarı olmadan" width="100%">
+  <img src="gorseller/kapak-x-kopru-tr.png" alt="X Köprüsü kapağı: Asistanınla X’te gönderi oku ve paylaş." width="100%">
 </p>
 
 # <img src="gorseller/logo-x-kopru.png" width="36" height="36" alt="X Köprüsü logosu"> X Köprüsü
