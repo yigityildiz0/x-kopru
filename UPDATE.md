@@ -49,7 +49,7 @@ Yapay zekâ asistanı için: kullanıcı bu projeyi güncellemek istediğinde ya
 {
   "name": "X Köprüsü", "type": "mcp-server",
   "repository": "https://github.com/yigityildiz0/x-kopru",
-  "version": "0.5.2",
+  "version": "0.7.0",
   "version_source": "eklenti/manifest.json",
   "latest_release_api": "https://api.github.com/repos/yigityildiz0/x-kopru/releases/latest",
   "keep": ["veri/", "eklenti/ayar.js"],
