@@ -477,16 +477,6 @@ These tests use a made-up X page. Passing them does not prove that the live site
 
 <a id="siblings"></a>
 
-## Sister projects
-
-| Project | For whom | How it runs |
-|---|---|---|
-| [instagram-kopru](https://github.com/yigityildiz0/instagram-kopru) | Using Instagram from your AI assistant | MCP server + extension, port 48241, tools `ig_*` |
-| **x-kopru** (this one) | Using X from your AI assistant | MCP server + extension, port 48242, tools `x_*` |
-| [instagram-paneli](https://github.com/yigityildiz0/instagram-paneli) | A side panel for Instagram in the browser, without AI | Extension only: no server, no port |
-
-You can install all three together. The two bridges use different ports, keys, folders, tool names and environment variables, and each opens its own window on its own site. The panel does not talk to either of them.
-
 ## License
 
 [MIT](LICENSE) © 2026 yigityildiz0. X, Twitter and Instagram are trademarks of their owners.
@@ -971,16 +961,6 @@ Bu testler kurgu bir X sayfası kullanır. Geçmeleri, canlı sitenin hâlâ ayn
 **Kaldırma:** `x-kopru` kaydını asistanından sil (`claude mcp remove x-kopru`, `codex mcp remove x-kopru` ya da JSON'daki bölüm), eklentiyi `chrome://extensions` sayfasından kaldır, sonra `x-kopru` klasörünü sil. Ayarlar, taslaklar ve günlük o klasörün içindedir.
 
 <a id="kardes-projeler"></a>
-
-## Kardeş projeler
-
-| Proje | Kimin için | Nasıl çalışır |
-|---|---|---|
-| [instagram-kopru](https://github.com/yigityildiz0/instagram-kopru) | Instagram'ı yapay zekâ asistanından kullanmak isteyenler | MCP sunucusu + eklenti, port 48241, araçlar `ig_*` |
-| **x-kopru** (bu depo) | X'i yapay zekâ asistanından kullanmak isteyenler | MCP sunucusu + eklenti, port 48242, araçlar `x_*` |
-| [instagram-paneli](https://github.com/yigityildiz0/instagram-paneli) | Tarayıcıda, yapay zekâsız bir Instagram yan paneli isteyenler | Yalnız eklenti: sunucu da port da yok |
-
-Üçünü birlikte kurabilirsin. İki köprünün portu, anahtarı, klasörü, araç adları ve ortam değişkenleri ayrıdır; her biri kendi sitesinde kendi penceresini açar. Panel ise ikisiyle de konuşmaz.
 
 ## Lisans
 
