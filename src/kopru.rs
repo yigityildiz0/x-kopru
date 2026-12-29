@@ -32,10 +32,18 @@ use tokio_tungstenite::{
     },
 };
 
-use crate::depo::{Ayar, rastgele_hex};
+use crate::{
+    chrome,
+    depo::{Ayar, rastgele_hex},
+};
 
+const EKLENTI_ADI: &str = "X Köprüsü (yerel)";
+/// Santral ile sonradan açılan süreçler aynı sürüm olmalı.
+const SURUM: &str = env!("CARGO_PKG_VERSION");
 const EKLENTI_BEKLEME: Duration = Duration::from_secs(35);
 const CAGRI_SINIRI: Duration = Duration::from_secs(110);
+/// Chrome o an açık ya da kapanmakta olduğu için başlatılmadıysa bu arayla yeniden bakılır.
+const YENIDEN_BAKMA: Duration = Duration::from_secs(1);
 const SINAMA_SINIRI: Duration = Duration::from_secs(8);
 
 fn mac(anahtar: &str, veri: &str) -> Result<Hmac<Sha256>> {
@@ -71,6 +79,31 @@ where
     }
 }
 
+/// Karşı taraf sürüm bildirmiyorsa sürüm alışverişinden önceki eski sürümdür.
+fn surum_uyusmazligi(santral: Option<&str>, oturum: Option<&str>) -> Option<String> {
+    if santral == Some(SURUM) && oturum == Some(SURUM) {
+        return None;
+    }
+    let sayilar = |s: Option<&str>| {
+        s.map(|s| {
+            s.split('.')
+                .map(|p| p.parse().unwrap_or(0))
+                .collect::<Vec<u32>>()
+        })
+    };
+    let ad = |s: Option<&str>| s.unwrap_or("bildirmiyor").to_string();
+    let kim = if sayilar(santral) < sayilar(oturum) {
+        "eski sürüm santral çalışıyor"
+    } else {
+        "bu oturum eski sürümde kalmış"
+    };
+    Some(format!(
+        "{kim} (santral: {}, bu oturum: {}), Claude'u yeniden başlatın (açıksa Codex ve Antigravity'yi de)",
+        ad(santral),
+        ad(oturum)
+    ))
+}
+
 fn metin(v: &Value) -> Message {
     Message::text(v.to_string())
 }
@@ -84,6 +117,7 @@ type Bekleyenler = HashMap<u64, (u64, oneshot::Sender<Value>)>;
 
 #[derive(Default)]
 pub struct Merkez {
+    chrome: chrome::Ayar,
     eklentiler: Mutex<HashMap<u64, Eklenti>>,
     bekleyen: Mutex<Bekleyenler>,
     sayac: AtomicU64,
@@ -143,6 +177,7 @@ impl Merkez {
             "t": "challenge",
             "proof": kanit(&anahtar, &format!("hub:{n1}"))?,
             "nonce": n2,
+            "surum": SURUM,
         })))
         .await?;
         let giris = json_al(&mut ws).await?;
@@ -156,7 +191,8 @@ impl Merkez {
         ws.send(metin(&json!({ "t": "ready" }))).await?;
 
         if es {
-            self.es_dongusu(ws).await
+            let uyusmazlik = surum_uyusmazligi(Some(SURUM), selam["surum"].as_str());
+            self.es_dongusu(ws, uyusmazlik).await
         } else {
             self.eklenti_dongusu(ws).await
         }
@@ -216,7 +252,11 @@ impl Merkez {
         Ok(())
     }
 
-    async fn es_dongusu(self: Arc<Self>, ws: WebSocketStream<TcpStream>) -> Result<()> {
+    async fn es_dongusu(
+        self: Arc<Self>,
+        ws: WebSocketStream<TcpStream>,
+        uyusmazlik: Option<String>,
+    ) -> Result<()> {
         let (mut yaz, mut oku) = ws.split();
         let (tx, mut rx) = mpsc::unbounded_channel::<Message>();
         let yazici = tokio::spawn(async move {
@@ -234,6 +274,14 @@ impl Merkez {
                 continue;
             };
             if v["t"] != "call" {
+                continue;
+            }
+            // Sürümü tutmayan sürecin hiçbir komutu çalıştırılmaz; nedenini yanıtta görür.
+            if let Some(neden) = &uyusmazlik {
+                let mut yanit = hata("eski_surum", neden);
+                yanit["t"] = json!("result");
+                yanit["id"] = v["id"].clone();
+                let _ = tx.send(metin(&yanit));
                 continue;
             }
             let merkez = self.clone();
@@ -265,7 +313,31 @@ impl Merkez {
             return json!({ "ok": true, "data": { "bagli_tarayici": e.len(), "hesaplar": hesaplar } });
         }
 
+        // Uzun komut sürerken de damga yenilenir; `bosta_sn` kısaysa Chrome işin ortasında kapanmaz.
+        let bosta = self.chrome.bosta_sn.saturating_mul(1000);
+        let mut nabiz =
+            tokio::time::interval(Duration::from_millis((bosta / 3).clamp(300, 20_000)));
+        let is = self.bagli_cagir(cmd, args);
+        tokio::pin!(is);
+        let y = loop {
+            tokio::select! {
+                y = &mut is => break y,
+                _ = nabiz.tick() => self.chrome_kullanildi(),
+            }
+        };
+        self.chrome_kullanildi();
+        y
+    }
+
+    /// Köprünün gizli Chrome'u, iş sürdükçe boşta sayılmaz.
+    fn chrome_kullanildi(&self) {
+        let a = self.chrome.clone();
+        tokio::task::spawn_blocking(move || chrome::kullanildi(&a));
+    }
+
+    async fn bagli_cagir(&self, cmd: &str, args: Value) -> Value {
         let son = Instant::now() + EKLENTI_BEKLEME;
+        let mut baslatma: Option<chrome::Durum> = None;
         let hesap = args["account"].as_str().map(str::to_string);
         let adaylar = loop {
             // Denetimden önce kurulur: arada bağlanan eklentinin haberi kaçmaz.
@@ -274,11 +346,25 @@ impl Merkez {
             if !adaylar.is_empty() {
                 break adaylar;
             }
-            if tokio::time::timeout_at(son, katildi).await.is_err() {
-                return hata(
-                    "eklenti_yok",
-                    "Chrome eklentisi bağlı değil. Chrome açık mı, 'X Köprüsü' eklentisi yüklü ve açık mı?",
-                );
+            // Chrome kapalıysa bir kez başlatılır. Açıksa eklenti kendisi yeniden bağlanabilir; o
+            // sırada kapanıyorsa kapandıktan sonra başlatılır.
+            let mut bakilir = baslatma.as_ref().is_none_or(|d| d.yeniden_bakilir());
+            if bakilir {
+                let a = self.chrome.clone();
+                let d = tokio::task::spawn_blocking(move || chrome::baslat(&a)).await;
+                let d = d.unwrap_or_else(|e| chrome::Durum::Hata(e.to_string()));
+                bakilir = d.yeniden_bakilir();
+                baslatma = Some(d);
+            }
+            let bitis = if bakilir {
+                son.min(Instant::now() + YENIDEN_BAKMA)
+            } else {
+                son
+            };
+            let cokmus = baslatma == Some(chrome::Durum::Cokmus);
+            if cokmus || (tokio::time::timeout_at(bitis, katildi).await.is_err() && bitis == son) {
+                let d = baslatma.unwrap_or(chrome::Durum::Kapali);
+                return hata("eklenti_yok", &d.aciklama(&self.chrome, EKLENTI_ADI));
             }
         };
 
@@ -335,6 +421,19 @@ impl Merkez {
     }
 }
 
+/// Köprünün başlattığı gizli Chrome boşta kalınca kapatılır.
+async fn bosta_izle(a: chrome::Ayar) {
+    if !a.baslat || a.bosta_sn == 0 {
+        return;
+    }
+    let ara = Duration::from_secs((a.bosta_sn / 4).clamp(1, 30));
+    loop {
+        tokio::time::sleep(ara).await;
+        let a = a.clone();
+        let _ = tokio::task::spawn_blocking(move || chrome::bosta_kapat(&a)).await;
+    }
+}
+
 fn hata(code: &str, mesaj: &str) -> Value {
     json!({ "ok": false, "code": code, "error": mesaj })
 }
@@ -357,7 +456,7 @@ impl Es {
         .await
         .map_err(|_| anyhow!("{port} portunu başka bir program kullanıyor ve yanıt vermiyor"))??;
         let n1 = rastgele_hex(16)?;
-        ws.send(metin(&json!({ "t": "hello", "nonce": n1 })))
+        ws.send(metin(&json!({ "t": "hello", "nonce": n1, "surum": SURUM })))
             .await?;
         let sinama = json_al(&mut ws).await?;
         if !kanit_dogru(
@@ -366,6 +465,10 @@ impl Es {
             sinama["proof"].as_str().unwrap_or_default(),
         ) {
             bail!("portu kullanan program anahtarı bilmiyor; bağlanılmadı");
+        }
+        // Kanıttan sonra: bu gerçekten bizim santral. Saklanmaz; santral kapanınca yeniden denenir.
+        if let Some(neden) = surum_uyusmazligi(sinama["surum"].as_str(), Some(SURUM)) {
+            bail!("[eski_surum] {neden}");
         }
         let n2 = sinama["nonce"].as_str().unwrap_or_default();
         ws.send(metin(
@@ -450,6 +553,10 @@ impl Kopru {
         }
     }
 
+    pub fn chrome_baslatir(&self) -> bool {
+        self.ayar.chrome.baslat
+    }
+
     /// Portu alabiliyorsa merkez, alamıyorsa eş olur. Merkez kapanınca eş yükselir.
     pub async fn hazirla(&self) -> Result<()> {
         self.rol().await.map(|_| ())
@@ -464,7 +571,11 @@ impl Kopru {
         }
         let yeni = match TcpListener::bind(("127.0.0.1", self.ayar.port)).await {
             Ok(dinleyici) => {
-                let m = Arc::new(Merkez::default());
+                let m = Arc::new(Merkez {
+                    chrome: self.ayar.chrome.clone(),
+                    ..Default::default()
+                });
+                tokio::spawn(bosta_izle(self.ayar.chrome.clone()));
                 tokio::spawn(m.clone().dinle(dinleyici, self.ayar.anahtar.clone()));
                 Rol::Merkez(m)
             }
@@ -616,5 +727,134 @@ mod testler {
         assert!(sahte_eklenti(port, "yanlis", "bir").await.is_err());
         let v = merkez.cagir("__durum", json!({})).await.unwrap();
         assert_eq!(v["bagli_tarayici"], 0);
+    }
+
+    /// Sürüm bildirmeyen (ya da farklı bildiren) santral: araçlar "0 tarayıcı" demez, nedeni söyler.
+    #[tokio::test]
+    async fn eski_santral_acik_hata_verir() {
+        for (surum, beklenen) in [
+            (None, "eski sürüm santral çalışıyor"),
+            (Some("0.0.1"), "eski sürüm santral çalışıyor"),
+            (Some("999.0.0"), "bu oturum eski sürümde kalmış"),
+        ] {
+            let dinleyici = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+            let port = dinleyici.local_addr().unwrap().port();
+            let santral = tokio::spawn(async move {
+                let (akis, _) = dinleyici.accept().await.unwrap();
+                let mut ws = tokio_tungstenite::accept_async(akis).await.unwrap();
+                let selam = json_al(&mut ws).await.unwrap();
+                assert_eq!(selam["surum"], SURUM);
+                let n1 = selam["nonce"].as_str().unwrap();
+                let mut sinama = json!({ "t": "challenge", "nonce": "0123456789abcdef",
+                    "proof": kanit("deneme-anahtari", &format!("hub:{n1}")).unwrap() });
+                if let Some(s) = surum {
+                    sinama["surum"] = json!(s);
+                }
+                ws.send(metin(&sinama)).await.unwrap();
+                let _ = ws.next().await;
+            });
+            let e = Kopru::yeni(ayar(port))
+                .cagir("__durum", json!({}))
+                .await
+                .unwrap_err()
+                .to_string();
+            assert!(
+                e.contains(beklenen) && e.contains("yeniden başlatın"),
+                "{e}"
+            );
+            santral.await.unwrap();
+        }
+    }
+
+    /// Güncellenmemiş oturum yeni santrale bağlanırsa komutu çalıştırılmaz, nedeni döner.
+    #[tokio::test]
+    async fn eski_oturum_yeni_santralde_acik_hata_alir() {
+        let port = bos_port().await;
+        let santral = Kopru::yeni(ayar(port));
+        santral.hazirla().await.unwrap();
+        let mut ws = connect_async(format!("ws://127.0.0.1:{port}/peer"))
+            .await
+            .unwrap()
+            .0;
+        ws.send(metin(&json!({ "t": "hello", "nonce": "0123456789abcdef" })))
+            .await
+            .unwrap();
+        let s = json_al(&mut ws).await.unwrap();
+        assert_eq!(s["surum"], SURUM);
+        let n2 = s["nonce"].as_str().unwrap();
+        let proof = kanit("deneme-anahtari", &format!("client:{n2}")).unwrap();
+        ws.send(metin(&json!({ "t": "auth", "proof": proof })))
+            .await
+            .unwrap();
+        assert_eq!(json_al(&mut ws).await.unwrap()["t"], "ready");
+        ws.send(metin(&json!({ "t": "call", "id": 7, "cmd": "__durum" })))
+            .await
+            .unwrap();
+        let y = json_al(&mut ws).await.unwrap();
+        assert_eq!((&y["id"], &y["code"]), (&json!(7), &json!("eski_surum")));
+        assert!(y["error"].as_str().unwrap().contains("yeniden başlatın"));
+    }
+
+    /// Chrome tam kapanırken gelen istek hata vermez: kapanınca yeniden başlatılır.
+    #[cfg(windows)]
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "gerçek Chrome açar"]
+    async fn kapanmakta_olan_chrome_yeniden_baslatilir() {
+        use chrome::testler::{bekle, chrome_pid, gecici, temizle};
+        let c = gecici("kapanan");
+        let k = c.veri.clone().unwrap();
+        assert_eq!(chrome::baslat(&c), chrome::Durum::Baslatildi);
+        bekle("gizli pencere", 30, || {
+            chrome::baslat(&c) == chrome::Durum::GizliAcik
+        });
+        let ilk = chrome_pid(&k);
+        let mut a = ayar(0);
+        a.chrome = c.clone();
+        let m = Arc::new(Merkez {
+            chrome: a.chrome,
+            ..Default::default()
+        });
+        let is = tokio::spawn(async move { m.cagir("x", json!({})).await });
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        chrome::cikarken_kapat(&c);
+        bekle("yeni Chrome", 20, || {
+            chrome_pid(&k).is_some_and(|p| Some(p) != ilk)
+        });
+        bekle("gizli pencere", 30, || {
+            chrome::baslat(&c) == chrome::Durum::GizliAcik
+        });
+        is.abort();
+        chrome::cikarken_kapat(&c);
+        temizle(&c);
+    }
+
+    #[tokio::test]
+    async fn cokmus_chrome_beklemeden_bildirilir() {
+        let k = std::env::temp_dir().join(format!("kopru-cokmus-{}", std::process::id()));
+        std::fs::create_dir_all(k.join("Default")).unwrap();
+        std::fs::write(
+            k.join("Default").join("Preferences"),
+            r#"{"profile":{"exit_type":"Crashed"}}"#,
+        )
+        .unwrap();
+        let mut a = ayar(0);
+        a.chrome.baslat = true;
+        a.chrome.yol = Some(std::env::current_exe().unwrap());
+        a.chrome.veri = Some(k.clone());
+        let t = Instant::now();
+        let m = Merkez {
+            chrome: a.chrome,
+            ..Default::default()
+        };
+        let y = m.cagir("x", json!({})).await;
+        assert_eq!(y["code"], "eklenti_yok");
+        if cfg!(windows) {
+            assert!(
+                y["error"].as_str().unwrap().contains("düzgün kapanmamış"),
+                "{y}"
+            );
+            assert!(t.elapsed() < Duration::from_secs(10));
+        }
+        let _ = std::fs::remove_dir_all(k);
     }
 }

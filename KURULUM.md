@@ -4,7 +4,7 @@
 
 # Installing X Köprüsü
 
-Pick the part you need: [for AI assistants](#ai) · [by hand on Windows](#windows) · [build from source](#build) · [macOS and Linux](#other) · [move or remove](#move)
+Pick the part you need: [for AI assistants](#ai) · [by hand on Windows](#windows) · [starting Chrome automatically](#auto-start) · [build from source](#build) · [macOS and Linux](#other) · [move or remove](#move)
 
 > X does not allow scripting its website, and an account can be suspended for it. Read [this short warning](README.md#risk) before you begin.
 
@@ -140,7 +140,7 @@ For read-only use, add the variable `XK_SALT_OKUMA=1`; see [how](README.md#safet
 
 ### 5. Restart and check
 
-1. Quit the assistant completely, also from the notification area, and open it again. Keep Chrome open.
+1. Quit the assistant completely, also from the notification area, and open it again. Open Chrome for this check; later the bridge can [start it by itself](#auto-start).
 2. Click the extension icon. It should say **● Bağlı** (*connected*).
 
    <img src="gorseller/ekran/popup-bagli.png" width="328" alt="Status window of the extension saying Bağlı, connected">
@@ -148,6 +148,36 @@ For read-only use, add the variable `XK_SALT_OKUMA=1`; see [how](README.md#safet
 4. For a first try, ask it to read: *"Read three posts from @ornek_hesap"*, with a real account name. A separate X window opens and the result appears in the chat.
 
 Something else on screen? See [Troubleshooting](README.md#troubleshooting).
+
+<a id="auto-start"></a>
+
+## Starting Chrome automatically
+
+On Windows, if the extension is not connected and Chrome is closed, the bridge starts Chrome once, hides that window and waits up to 35 seconds for the extension. In our measurements with a fake X page the first answer came in about 2 seconds. If Chrome is already open, nothing is started; if the extension does not connect, you get an error that says what to check.
+
+- The hidden window is empty. Your previous tabs are never restored into it. It is closed politely (never killed) after `bosta_sn` idle seconds or when the last assistant using it closes the server. The separate X window closes after 10 idle minutes, or about 30 seconds after the server stops; it stays open if a draft is waiting in it. Your own tabs are never loaded into it.
+- If Chrome did not shut down properly last time (crash, forced close), the bridge does not start it: a hidden start could use up the chance to restore your tabs. You get an error that asks you to open Chrome yourself.
+- If you open Chrome while it runs hidden, your own window opens normally.
+- Several assistants, or Instagram Köprüsü next to this one, never start Chrome twice.
+
+To change it, add this to `veri\ayar.json` and restart the assistant. Every line is optional:
+
+```json
+"chrome": {
+  "baslat": true,
+  "yol": "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe",
+  "profil": "Default",
+  "bosta_sn": 600
+}
+```
+
+| Field | Meaning | Default |
+|---|---|---|
+| `baslat` | `false` turns the feature off | `true` |
+| `yol` | Path of `chrome.exe` | the usual install folders |
+| `profil` | Folder name of the profile that has the extension: open `chrome://version` in that profile and take the last part of **Profile Path** (for example `Profile 1`) | `Default` |
+| `bosta_sn` | Idle seconds before the hidden window is closed; `0` keeps it open until the assistant quits | 600 |
+| `veri` | Chrome user data folder, only if you moved it | Chrome's own |
 
 <a id="build"></a>
 
@@ -172,7 +202,7 @@ The program finds the project folder by itself, so leave the exe where it was bu
 
 ## macOS and Linux
 
-There is no ready-made package, and these systems **have not been tested**. The code has no Windows-only library, so you can try building from source with the same commands and forward slashes: `./target/release/x-kopru kur --hesap your_username`. Reports are welcome.
+There is no ready-made package, and these systems **have not been tested**. Starting Chrome automatically works only on Windows; the rest has no Windows-only library, so you can try building from source with the same commands and forward slashes: `./target/release/x-kopru kur --hesap your_username`. Reports are welcome.
 
 <a id="move"></a>
 
@@ -196,7 +226,7 @@ There is no ready-made package, and these systems **have not been tested**. The 
 
 # X Köprüsü'nü kurma
 
-Sana gereken bölümü seç: [yapay zekâ asistanı için](#yz) · [Windows'ta elle](#windows-tr) · [kaynaktan derleme](#derleme) · [macOS ve Linux](#diger) · [taşıma ve kaldırma](#tasima)
+Sana gereken bölümü seç: [yapay zekâ asistanı için](#yz) · [Windows'ta elle](#windows-tr) · [Chrome'un kendiliğinden başlatılması](#kendiliginden) · [kaynaktan derleme](#derleme) · [macOS ve Linux](#diger) · [taşıma ve kaldırma](#tasima)
 
 > X, sitesinin betikle kullanılmasına izin vermez, bu yüzden hesap askıya alınabilir. Başlamadan [kısa uyarıyı](README.md#risk-tr) oku.
 
@@ -341,6 +371,36 @@ Yalnız okuma için `XK_SALT_OKUMA=1` değişkenini ekle; [nasıl yapıldığı]
 
 Ekranda başka bir şey mi var? [Sorun giderme](README.md#sorun-giderme) tablosuna bak.
 
+<a id="kendiliginden"></a>
+
+## Chrome'un kendiliğinden başlatılması
+
+Windows'ta eklenti bağlı değilse ve Chrome kapalıysa köprü Chrome'u bir kez başlatır, o pencereyi gizler ve eklentiyi en çok 35 saniye bekler. Sahte X sayfasıyla yaptığımız ölçümlerde ilk yanıt yaklaşık 2 saniyede geldi. Chrome zaten açıksa hiçbir şey başlatılmaz; eklenti bağlanmazsa neye bakacağını yazan bir hata döner.
+
+- Gizli pencere boştur, önceki sekmelerin oraya yüklenmez. `bosta_sn` saniye kullanılmayınca ya da onu en son kullanan asistan sunucuyu kapatınca düzgünce kapatılır, süreç zorla öldürülmez. Ayrı X penceresi 10 dakika kullanılmayınca, sunucu kapanırsa yaklaşık 30 saniye sonra kapanır; içinde bekleyen taslak varsa açık kalır. Kendi sekmelerin ona yüklenmez.
+- Chrome son seferde düzgün kapanmadıysa (çökme, zorla kapatma) köprü onu başlatmaz: gizli açılış, sekmelerini geri yükleme seçeneğini harcayabilir. Chrome'u kendin açmanı isteyen bir hata alırsın.
+- Chrome gizli çalışırken sen açarsan kendi pencerenin açılışı değişmez.
+- Birden çok asistan ya da yanında kurulu Instagram Köprüsü, Chrome'u iki kez başlatmaz.
+
+Değiştirmek için `veri\ayar.json` dosyasına şunu ekle, asistanı yeniden başlat. Her satır isteğe bağlıdır:
+
+```json
+"chrome": {
+  "baslat": true,
+  "yol": "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe",
+  "profil": "Default",
+  "bosta_sn": 600
+}
+```
+
+| Alan | Anlamı | Varsayılan |
+|---|---|---|
+| `baslat` | `false` özelliği kapatır | `true` |
+| `yol` | `chrome.exe` dosyasının yolu | bilinen kurulum klasörleri |
+| `profil` | Eklentinin yüklü olduğu profilin klasör adı: o profilde `chrome://version` sayfasını aç, **Profil Yolu**'nun son parçasını al (örneğin `Profile 1`) | `Default` |
+| `bosta_sn` | Gizli pencere kapanmadan önce boşta geçecek saniye; `0` asistan kapanana kadar açık bırakır | 600 |
+| `veri` | Chrome'un kullanıcı verisi klasörü; yalnız taşıdıysan | Chrome'unki |
+
 <a id="derleme"></a>
 
 ## Kaynaktan derleme
@@ -364,7 +424,7 @@ Program proje klasörünü kendisi bulur, o yüzden exe'yi derlendiği yerde bı
 
 ## macOS ve Linux
 
-Hazır paket yok, bu sistemlerde **denenmedi**. Kodda yalnız Windows'ta çalışan bir kitaplık bulunmadığından aynı komutlarla, eğik çizgileri çevirerek derlemeyi deneyebilirsin: `./target/release/x-kopru kur --hesap kullanici_adin`. Sonucu yazarsan sevinirim.
+Hazır paket yok, bu sistemlerde **denenmedi**. Chrome'un kendiliğinden başlatılması yalnız Windows'ta çalışır; geri kalanında Windows'a bağlı bir kitaplık bulunmadığından aynı komutlarla, eğik çizgileri çevirerek derlemeyi deneyebilirsin: `./target/release/x-kopru kur --hesap kullanici_adin`. Sonucu yazarsan sevinirim.
 
 <a id="tasima"></a>
 

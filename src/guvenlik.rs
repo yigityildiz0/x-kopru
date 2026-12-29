@@ -1,10 +1,14 @@
 //! Yazma güvenliği: devre kesici (soğuma) ve yazma günlüğü. İkisi de veri klasöründe durur;
 //! sunucu yeniden başlatılınca sıfırlanmaz.
 
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::{fs, io::Write, path::Path};
+use std::{
+    fs,
+    io::Write,
+    path::{Path, PathBuf},
+};
 
 use crate::depo;
 
@@ -52,39 +56,127 @@ fn guncelle(d: &mut Devre, kod: Option<&str>, simdi: u64) {
     }
 }
 
-fn oku(veri: &Path) -> Devre {
-    fs::read_to_string(veri.join("devre.json"))
-        .ok()
-        .and_then(|m| serde_json::from_str(&m).ok())
-        .unwrap_or_default()
+/// Tek kilit, diskten ilk okumadan sayfa sonucunun kalıcı kaydına kadar tutulur.
+#[derive(Debug)]
+pub struct YazmaKilidi {
+    _kilit: fs::File,
+    veri: PathBuf,
+    devre: Devre,
+    sayac: depo::Sayac,
+    pub son_yazmalar: Vec<Value>,
 }
 
-/// Açıksa (yazma durdurulmuşsa) neden ve kalan süre.
-pub fn devre_durumu(veri: &Path) -> Option<String> {
-    let d = oku(veri);
-    let kalan = d.kapali.saturating_sub(depo::simdi());
-    (kalan > 0).then(|| format!("{}; {} dakika kaldı", d.sebep, kalan.div_ceil(60)))
+impl YazmaKilidi {
+    pub async fn al(veri: &Path) -> Result<Self> {
+        let veri = veri.to_owned();
+        // İşletim sistemi kilidini beklerken Tokio'nun iletişim işçisini tutma.
+        tokio::task::spawn_blocking(move || {
+            let kilit = depo::kilitle(&veri, "yazma")?;
+            Self::oku(kilit, veri)
+        })
+        .await?
+    }
+
+    /// Beklemeden: başka bir yazma sürüyorsa `None`.
+    pub fn dene(veri: &Path) -> Result<Option<Self>> {
+        depo::kilit_dene(veri, "yazma")?
+            .map(|kilit| Self::oku(kilit, veri.to_owned()))
+            .transpose()
+    }
+
+    fn oku(kilit: fs::File, veri: PathBuf) -> Result<Self> {
+        Ok(Self {
+            _kilit: kilit,
+            devre: devre_oku(&veri)?,
+            sayac: depo::Sayac::oku(&veri)?,
+            son_yazmalar: son_yazmalar(&veri, 6)?,
+            veri,
+        })
+    }
+
+    pub fn devre_durumu(&self) -> Option<String> {
+        let d = &self.devre;
+        let kalan = d.kapali.saturating_sub(depo::simdi());
+        (kalan > 0).then(|| format!("{}; {} dakika kaldı", d.sebep, kalan.div_ceil(60)))
+    }
+
+    pub fn devre_denetle(&self) -> Result<()> {
+        if let Some(durum) = self.devre_durumu() {
+            anyhow::bail!(
+                "devre kesici açık, yazma yapılmaz: {durum}. Önce x.com'da hesabı elle kontrol edin."
+            );
+        }
+        Ok(())
+    }
+
+    pub fn devre_isle(&mut self, kod: Option<&str>) -> Result<()> {
+        devre_yaz(&self.veri, &mut self.devre, kod)
+    }
+
+    pub fn bugun_eylem(&self) -> u32 {
+        self.sayac.eylem
+    }
+
+    pub fn son(&self) -> u64 {
+        self.sayac.son
+    }
+
+    pub fn baslat(&mut self, islem: &str, hedef: &str) -> Result<()> {
+        // Beklerken İstanbul'da gün değişmiş olabilir. Son işlem zamanı korunur.
+        self.sayac.gunu_yenile();
+        self.sayac.eylem += 1;
+        self.sayac.son = depo::simdi();
+        self.sayac.bekliyor = true;
+        depo::dizine_yaz(&self.veri, "sayac.json", &self.sayac)?;
+        gunluk_yaz(&self.veri, islem, hedef, "basladi", "")
+    }
+
+    pub fn bitir(mut self, islem: &str, hedef: &str, r: &Result<Value>) -> Result<()> {
+        let hata = r.as_ref().err().map(ToString::to_string);
+        let kod = hata.as_deref().map(hata_kodu);
+        let durum = match kod {
+            None => "tamam",
+            Some("belirsiz") => "belirsiz",
+            Some(_) => "hata",
+        };
+        // Bu üç kayıttan biri başarısız olursa bekliyor=true kalır.
+        self.devre_isle(kod)?;
+        gunluk_yaz(
+            &self.veri,
+            islem,
+            hedef,
+            durum,
+            hata.as_deref().unwrap_or_default(),
+        )?;
+        self.sayac.son = depo::simdi();
+        self.sayac.bekliyor = false;
+        depo::dizine_yaz(&self.veri, "sayac.json", &self.sayac)
+    }
 }
 
-pub fn devre_denetle(veri: &Path) -> Result<()> {
-    let durum = devre_durumu(veri);
-    ensure!(
-        durum.is_none(),
-        "devre kesici açık, yazma yapılmaz: {}. Önce x.com'da hesabı elle kontrol edin.",
-        durum.unwrap_or_default()
-    );
+fn devre_oku(veri: &Path) -> Result<Devre> {
+    let devre: Devre = depo::kayit_oku(veri, "devre.json")?;
+    ensure!(devre.hata < HATA_SINIRI, "veri/devre.json hatalı sayaç");
+    Ok(devre)
+}
+
+fn devre_yaz(veri: &Path, d: &mut Devre, kod: Option<&str>) -> Result<()> {
+    let once = (d.hata, d.kapali);
+    guncelle(d, kod, depo::simdi());
+    if (d.hata, d.kapali) != once {
+        depo::dizine_yaz(veri, "devre.json", d).context("devre durumu yazılamadı")?;
+    }
     Ok(())
 }
 
-pub fn devre_isle(veri: &Path, kod: Option<&str>) {
-    let mut d = oku(veri);
-    let once = (d.hata, d.kapali);
-    guncelle(&mut d, kod, depo::simdi());
-    if (d.hata, d.kapali) != once
-        && let Err(e) = depo::dizine_yaz(veri, "devre.json", &d)
-    {
-        eprintln!("devre durumu yazılamadı: {e}");
-    }
+/// Okumada görülen X uyarısı: sayaç ya da günlük okunamasa da devre açılır.
+pub async fn engel_kaydet(veri: &Path) -> Result<()> {
+    let veri = veri.to_owned();
+    tokio::task::spawn_blocking(move || {
+        let _kilit = depo::kilitle(&veri, "yazma")?;
+        devre_yaz(&veri, &mut devre_oku(&veri)?, Some("x_engeli"))
+    })
+    .await?
 }
 
 /// Unix saniyesinden İstanbul saati (UTC+3).
@@ -113,7 +205,7 @@ fn kisalt(s: &str, n: usize) -> String {
 }
 
 /// Günlüğe bir satır ekler; anahtar yazılmaz, hedef (yayında metnin başı) kısaltılır.
-pub fn gunluk_yaz(veri: &Path, islem: &str, hedef: &str, durum: &str, ayrinti: &str) -> Result<()> {
+fn gunluk_yaz(veri: &Path, islem: &str, hedef: &str, durum: &str, ayrinti: &str) -> Result<()> {
     fs::create_dir_all(veri)?;
     let yol = veri.join(GUNLUK);
     if fs::metadata(&yol).is_ok_and(|m| m.len() > GUNLUK_BOYUTU) {
@@ -131,16 +223,33 @@ pub fn gunluk_yaz(veri: &Path, islem: &str, hedef: &str, durum: &str, ayrinti: &
     Ok(())
 }
 
-pub fn son_yazmalar(veri: &Path, adet: usize) -> Vec<Value> {
-    let metin = fs::read_to_string(veri.join(GUNLUK)).unwrap_or_default();
-    let mut son: Vec<Value> = metin
-        .lines()
-        .rev()
-        .filter_map(|s| serde_json::from_str(s).ok())
-        .take(adet)
-        .collect();
-    son.reverse();
-    son
+fn son_yazmalar(veri: &Path, adet: usize) -> Result<Vec<Value>> {
+    let metin = match fs::read_to_string(veri.join(GUNLUK)) {
+        Ok(s) => s,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(vec![]),
+        Err(e) => return Err(e).context("yazma günlüğü okunamadı"),
+    };
+    // Yarım satır: elle onarılana dek yazma durur.
+    ensure!(
+        metin.is_empty() || metin.ends_with('\n'),
+        "veri/{GUNLUK} yarım kalmış; dosyanın adını değiştirin"
+    );
+    let mut son = std::collections::VecDeque::with_capacity(adet);
+    for satir in metin.lines() {
+        let v: Value = serde_json::from_str(satir)
+            .context("veri/yazma-gunlugu.jsonl bozuk; dosyanın adını değiştirin")?;
+        ensure!(
+            ["zaman", "islem", "hedef", "durum", "ayrinti"]
+                .iter()
+                .all(|k| v[*k].is_string()),
+            "yazma günlüğü bozuk"
+        );
+        if son.len() == adet {
+            son.pop_front();
+        }
+        son.push_back(v);
+    }
+    Ok(son.into())
 }
 
 #[cfg(test)]
@@ -166,12 +275,15 @@ mod testler {
         assert_eq!(d.kapali, 200 + ENGEL_MOLASI);
     }
 
-    #[test]
-    fn devre_diskte_kalir_ve_gunluk_okunur() {
+    #[tokio::test]
+    async fn devre_diskte_kalir_ve_gunluk_okunur() {
         let dizin = std::env::temp_dir().join(format!("xk-guv-{}", depo::rastgele_hex(6).unwrap()));
-        assert!(devre_denetle(&dizin).is_ok());
-        devre_isle(&dizin, Some("x_engeli"));
-        let e = devre_denetle(&dizin).unwrap_err().to_string();
+        let mut kilit = YazmaKilidi::al(&dizin).await.unwrap();
+        assert!(kilit.devre_denetle().is_ok());
+        kilit.devre_isle(Some("x_engeli")).unwrap();
+        drop(kilit);
+        let kilit = YazmaKilidi::al(&dizin).await.unwrap();
+        let e = kilit.devre_denetle().unwrap_err().to_string();
         assert!(e.contains("devre kesici") && e.contains("60 dakika"), "{e}");
 
         for i in 0..4 {
@@ -184,13 +296,14 @@ mod testler {
             )
             .unwrap();
         }
-        let son = son_yazmalar(&dizin, 2);
+        let son = son_yazmalar(&dizin, 2).unwrap();
         assert_eq!(son.len(), 2);
         assert_eq!(
             (&son[0]["hedef"], &son[1]["hedef"]),
             (&json!("hedef2"), &json!("hedef3"))
         );
         assert_eq!(son[1]["ayrinti"].as_str().unwrap().chars().count(), 200);
+        drop(kilit);
         fs::remove_dir_all(&dizin).unwrap();
     }
 

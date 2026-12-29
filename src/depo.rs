@@ -9,6 +9,8 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
+use crate::chrome;
+
 /// Diğer yerel köprülerle aynı anda çalışabilsin diye kendine özgü port.
 pub const PORT: u16 = 48242;
 
@@ -25,6 +27,9 @@ pub struct Ayar {
     /// Yazmalar arasında en az bu kadar saniye (yoksa 5).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub eylem_arasi_sn: Option<u64>,
+    /// Chrome kapalıyken kendiliğinden başlatma
+    #[serde(default)]
+    pub chrome: chrome::Ayar,
 }
 
 /// Proje kökü: `XK_KOK`, yoksa exe'den yukarı doğru ilk X Köprüsü eklentisi, o da yoksa exe klasörü.
@@ -147,41 +152,80 @@ fn gun() -> u64 {
     (simdi() + 3 * 3600) / 86_400
 }
 
-#[derive(Serialize, Deserialize, Default)]
-struct Sayac {
+const YARIM_MOLASI: u64 = 30 * 60;
+
+#[derive(Debug, Serialize, Deserialize, Default)]
+pub struct Sayac {
     gun: u64,
-    eylem: u32,
+    pub eylem: u32,
+    // Eski sayaçlarda son işlem ve yarım kalmış yazma alanları yok.
+    #[serde(default)]
+    pub son: u64,
+    #[serde(default)]
+    pub bekliyor: bool,
 }
 
-fn sayac(dizin: &Path) -> Sayac {
-    let s: Sayac = fs::read_to_string(dizin.join("sayac.json"))
-        .ok()
-        .and_then(|m| serde_json::from_str(&m).ok())
-        .unwrap_or_default();
-    if s.gun == gun() {
-        s
-    } else {
-        Sayac {
-            gun: gun(),
-            eylem: 0,
+/// Yalnız ilk kurulumda bulunmayan kayıt boş kabul edilir.
+pub fn kayit_oku<T: serde::de::DeserializeOwned + Default>(dizin: &Path, ad: &str) -> Result<T> {
+    match fs::read(dizin.join(ad)) {
+        Ok(b) => serde_json::from_slice(&b).with_context(|| format!("veri/{ad} bozuk")),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(T::default()),
+        Err(e) => Err(e).with_context(|| format!("veri/{ad} okunamadı")),
+    }
+}
+
+impl Sayac {
+    pub fn oku(dizin: &Path) -> Result<Self> {
+        let mut s: Self = kayit_oku(dizin, "sayac.json")?;
+        // Süreç işlem ortasında kapandıysa sonuç bilinmez: bir süre yazılmaz, sonra kendiliğinden açılır.
+        let kalan = (s.son + YARIM_MOLASI).saturating_sub(simdi());
+        ensure!(
+            !s.bekliyor || kalan == 0,
+            "önceki yazmanın sonucu kaydedilmemiş; {} dakika yazma yapılmaz, x.com'da son işlemi kontrol edin",
+            kalan.div_ceil(60)
+        );
+        // Saat düzeltmesi kadar fark hoş görülür.
+        ensure!(
+            s.gun <= gun() && s.son <= simdi() + 300,
+            "veri/sayac.json gelecekte bir tarih içeriyor; bilgisayarın saatini kontrol edin"
+        );
+        s.gunu_yenile();
+        Ok(s)
+    }
+
+    pub fn gunu_yenile(&mut self) {
+        let bugun = gun();
+        if self.gun != bugun {
+            self.gun = bugun;
+            self.eylem = 0;
         }
     }
 }
 
-pub fn bugun_eylem(dizin: &Path) -> u32 {
-    sayac(dizin).eylem
+fn kilit_dosyasi(dizin: &Path, ad: &str) -> Result<fs::File> {
+    fs::create_dir_all(dizin)?;
+    Ok(fs::OpenOptions::new()
+        .create(true)
+        .write(true)
+        .truncate(false)
+        .open(dizin.join(format!("{ad}.kilit")))?)
 }
 
-pub fn eylem_say(dizin: &Path) -> Result<()> {
-    let mut s = sayac(dizin);
-    s.eylem += 1;
-    dizine_yaz(dizin, "sayac.json", &s)
+/// Beklemeden kilitler; başka süreç tutuyorsa `None`.
+pub fn kilit_dene(dizin: &Path, ad: &str) -> Result<Option<fs::File>> {
+    let dosya = kilit_dosyasi(dizin, ad)?;
+    match dosya.try_lock() {
+        Ok(()) => Ok(Some(dosya)),
+        Err(fs::TryLockError::WouldBlock) => Ok(None),
+        Err(fs::TryLockError::Error(e)) => {
+            Err(e).with_context(|| format!("veri/{ad}.kilit kilitlenemedi"))
+        }
+    }
 }
 
 /// Süreçler arası kilit; dönen dosya kapanınca (süreç çökse de) bırakılır.
 pub fn kilitle(dizin: &Path, ad: &str) -> Result<fs::File> {
-    fs::create_dir_all(dizin)?;
-    let dosya = fs::File::create(dizin.join(format!("{ad}.kilit")))?;
+    let dosya = kilit_dosyasi(dizin, ad)?;
     dosya
         .lock()
         .with_context(|| format!("veri/{ad}.kilit kilitlenemedi"))?;
@@ -244,10 +288,10 @@ mod testler {
     #[test]
     fn sayac_ve_taslaklar_klasorde_kalir() {
         let dizin = gecici();
-        assert_eq!(bugun_eylem(&dizin), 0);
-        eylem_say(&dizin).unwrap();
-        eylem_say(&dizin).unwrap();
-        assert_eq!(bugun_eylem(&dizin), 2);
+        assert_eq!(Sayac::oku(&dizin).unwrap().eylem, 0);
+        let eski = serde_json::json!({ "gun": gun(), "eylem": 2 });
+        dizine_yaz(&dizin, "sayac.json", &eski).unwrap();
+        assert_eq!(Sayac::oku(&dizin).unwrap().eylem, 2);
         assert!(taslaklar(&dizin).unwrap().is_empty());
         taslaklari_yaz(&dizin, &[serde_json::json!({ "id": "t_1" })]).unwrap();
         assert_eq!(taslaklar(&dizin).unwrap()[0]["id"], "t_1");

@@ -1,6 +1,6 @@
 // Gerçek sunucu + gerçek eklenti kodu; yalnız Chrome arayüzü ve sayfa sahte.
 // X'e hiçbir istek gitmez; ayrı port, geçici kök ve veri klasörü kullanılır.
-// Çalıştır: node test/uctan_uca.mjs (önce target/release/x-kopru.exe)
+// Çalıştır: node test/uctan_uca.mjs (önce target/release/x-kopru.exe; başka yerdeyse yolu XK_EXE ile verin)
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -12,14 +12,14 @@ import { fileURLToPath } from 'node:url';
 import vm from 'node:vm';
 
 const proje = fileURLToPath(new URL('..', import.meta.url));
-const exe = join(proje, 'target', 'release', process.platform === 'win32' ? 'x-kopru.exe' : 'x-kopru');
+const exe = process.env.XK_EXE || join(proje, 'target', 'release', process.platform === 'win32' ? 'x-kopru.exe' : 'x-kopru');
 const eklentiDosyasi = (ad) => readFileSync(join(proje, 'eklenti', ad), 'utf8');
 const uyu = (ms) => new Promise((r) => setTimeout(r, ms));
 
 // --- manifest ---
 const manifest = JSON.parse(eklentiDosyasi('manifest.json'));
 assert.equal(manifest.name, 'X Köprüsü (yerel)');
-assert.equal(manifest.version, '0.5.2');
+assert.equal(manifest.version, '0.7.0');
 assert.deepEqual(manifest.host_permissions, ['https://x.com/*', 'https://pbs.twimg.com/*', 'https://video.twimg.com/*']);
 assert.deepEqual(manifest.permissions, ['scripting', 'storage', 'alarms']);
 for (const d of [...Object.values(manifest.icons), ...Object.values(manifest.action.default_icon), manifest.action.default_popup, manifest.background.service_worker]) {
@@ -53,8 +53,8 @@ const port = await new Promise((coz) => {
     s.close(() => coz(p));
   });
 });
-// Soğuma testte sıfır; birim testleri sınırı ayrıca sınar.
-writeFileSync(join(veri, 'ayar.json'), JSON.stringify({ ...ilkAyar, port, eylem_arasi_sn: 0 }));
+// Soğuma testte sıfır; birim testleri sınırı ayrıca sınar. Kendiliğinden başlatma kapalı: test, kullanıcının Chrome'unu açmaz.
+writeFileSync(join(veri, 'ayar.json'), JSON.stringify({ ...ilkAyar, port, eylem_arasi_sn: 0, chrome: { baslat: false } }));
 const anahtar = ilkAyar.anahtar;
 
 // --- sahte sayfa ---
@@ -481,7 +481,7 @@ try {
   assert.equal(xIslemler.length, 0);
   assert.match((await es.arac('x_profile_prepare', { bio: 'eski bio' })).hata, /değişiklik yok/);
   const degisiklik = await es.arac('x_profile_prepare', { name: 'Yeni Ad', bio: 'eski bio', website: 'ornek.com' });
-  assert.deepEqual(degisiklik.degisiklikler, { name: { eski: 'Eski Ad', yeni: 'Yeni Ad' }, website: { eski: '', yeni: 'ornek.com' } }, JSON.stringify(degisiklik));
+  assert.deepEqual(degisiklik.degisiklikler, { name: { eski: 'Eski Ad', yeni: 'Yeni Ad' }, website: { eski: '(boş)', yeni: 'ornek.com' } }, JSON.stringify(degisiklik));
   sifirla();
   assert.match((await onayla('x_profile_apply', degisiklik, false)).hata, /confirm/);
   assert.equal(xIslemler.length, 0, 'onaysız profil kaydedildi');

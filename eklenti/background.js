@@ -19,6 +19,7 @@ let yayin = null; // { surec, son }
 const enc = new TextEncoder();
 let ws = null;
 let hazir = false;
+let calisiyor = false;
 let kuyruk = Promise.resolve();
 
 const uyu = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -40,6 +41,13 @@ async function kapali() {
   return !!(await chrome.storage.local.get('kapali')).kapali;
 }
 
+// İş penceresi `dakika` sonra kapanır. Sunucu gidince kısaltılır: köprünün gizli açtığı Chrome,
+// iş penceresi yüzünden açık kalmasın.
+async function kapanisKur(dakika) {
+  const { pencereId } = await chrome.storage.session.get('pencereId');
+  if (pencereId) chrome.alarms.create('pencereyi-kapat', { delayInMinutes: dakika });
+}
+
 async function baglan() {
   if (!self.AYAR || (await kapali())) return;
   if (ws && ws.readyState <= WebSocket.OPEN) return;
@@ -47,6 +55,7 @@ async function baglan() {
   ws = s;
   hazir = false;
   let dogrulandi = false;
+  let bagliydi = false;
   const nonce = hex(crypto.getRandomValues(new Uint8Array(16)));
   s.onopen = () => s.send(JSON.stringify({ t: 'hello', nonce }));
   s.onmessage = async (olay) => {
@@ -61,18 +70,25 @@ async function baglan() {
       return s.close();
     } else if (m.t === 'ready') {
       hazir = true;
+      bagliydi = true;
+      await kapanisKur(10);
     } else if (m.t === 'ping') {
       s.send('{"t":"pong"}');
     } else if (m.t === 'call' && hazir) {
       // Tek pencere var: komutlar sırayla çalışır.
       kuyruk = kuyruk.then(async () => {
         // Sırada beklerken bağlantı koptuysa çağıran vazgeçmiştir; sonradan işlem yapılmaz.
-        if (s.readyState === WebSocket.OPEN) s.send(JSON.stringify(await calistir(m)));
+        if (s.readyState !== WebSocket.OPEN) return;
+        calisiyor = true;
+        const yanit = await calistir(m);
+        calisiyor = false;
+        s.send(JSON.stringify(yanit));
       });
     }
   };
   s.onclose = () => {
     if (ws !== s) return;
+    if (bagliydi) kapanisKur(0.5);
     ws = null;
     hazir = false;
     setTimeout(baglan, 5000);
@@ -178,7 +194,9 @@ async function komut(cmd, args) {
   }
 }
 
-// Eklentinin kendi X penceresi; kullanıcının sekmelerine dokunulmaz.
+// Eklentinin kendi X penceresi; kullanıcının sekmelerine dokunulmaz. Türü "popup"tır: Chrome,
+// "kaldığınız yerden devam edin" ayarında ilk normal pencereye önceki sekmeleri yükler ve kullanıcının
+// oturumunu ona bağlar; popup oturum kaydına girmez.
 async function sekme() {
   const { sekmeId } = await chrome.storage.session.get('sekmeId');
   if (sekmeId) {
@@ -189,7 +207,7 @@ async function sekme() {
       // pencere kapatılmış
     }
   }
-  const p = await chrome.windows.create({ url: `${X}/home`, focused: false, width: 1300, height: 900 });
+  const p = await chrome.windows.create({ url: `${X}/home`, type: 'popup', focused: false, width: 1300, height: 900 });
   const yeni = p.tabs[0].id;
   await chrome.storage.session.set({ sekmeId: yeni, pencereId: p.id });
   await chrome.storage.session.remove('taslak');
@@ -259,6 +277,7 @@ chrome.runtime.onMessage.addListener((m, _gonderen, yanitla) => {
 chrome.alarms.onAlarm.addListener(async (a) => {
   if (a.name === 'baglan') return baglan();
   if (a.name === 'pencereyi-kapat') {
+    if (calisiyor) return kapanisKur(0.5);
     // Kullanıcıya bırakılan taslak varsa pencere açık kalır.
     const { taslak, pencereId } = await chrome.storage.session.get(['taslak', 'pencereId']);
     if (taslak) return;

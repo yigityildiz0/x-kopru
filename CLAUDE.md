@@ -23,15 +23,17 @@ X (Twitter) için API'siz, yerel MCP sunucusu (Rust) + Chrome eklentisi. MCP ad�
 - Kur: `x-kopru kur --hesap <kullanıcıadı>`, sonra `chrome://extensions` → Paketlenmemiş öğe yükle → `eklenti\`
 - Gönderim kipi: `x-kopru x-kip otomatik|taslak`
 - Ortam: `XK_SALT_OKUMA=1`, `XK_INDIR` (indirme klasörü; yoksa `Downloads\X`). Ayar: `eylem_arasi_sn` (yoksa 5).
-- **Bitti kapısı:** `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test`, `node --check` (eklenti `*.js`), `node --test test\sayfa_test.mjs test\arka_plan_test.mjs`, `node test\uctan_uca.mjs` (exe `target\release\` altında olmalı). Arayüze dokunan değişiklik canlı oturumda da denenir.
+- **Bitti kapısı:** `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test`, `cargo test -- --ignored` (geçici profille gerçek Chrome, gizli), `node --check` (eklenti `*.js`), `node --test test\sayfa_test.mjs test\arka_plan_test.mjs`, `node test\uctan_uca.mjs`, `node test\gercek_eklenti.mjs`, `node test\onceki_oturum.mjs` (exe `target\release\` altında olmalı; kilitliyse başka klasöre derleyip yolunu `XK_EXE` ile ver). Arayüze dokunan değişiklik canlı oturumda da denenir.
 
 ## Yapı
 - `src/main.rs` komut satırı · `src/x.rs` araçlar · `src/kopru.rs` merkez/eş WebSocket (127.0.0.1:48242, HMAC)
+- `src/chrome.rs` Chrome kapalıysa gizli başlatma ve boşta kapatma. Instagram Köprüsü'ndekiyle birebir aynı dosyadır, birlikte değişir; mutex ve pencere işareti adları iki köprüde aynı kalmalıdır. Yalnız merkez başlatır. `ayar.json` → `chrome` {baslat, yol, profil, veri, bosta_sn}. Testler `chrome.baslat=false` yazar: kullanıcının Chrome'u açılmaz.
 - `src/girdi.rs` girdi doğrulama ve okuma hedefleri · `src/guvenlik.rs` devre kesici ve günlük · `src/indir.rs` medya adres/dosya kuralı
 - `src/depo.rs` kök klasör, ayar, sayaç, yerel taslaklar · `src/onay.rs` tek kullanımlık onay
 - Yeni okuma işi yeni araç değil `x_read` hedefi (`girdi::hedef_coz` + `sayfa.js` `OKUYUCULAR`) olarak eklenir.
 - `test/sahte_dom.mjs` + `sayfa_test.mjs`: sayfa işlevleri (kurgu X etiketleri; canlı doğrulama değildir).
 - `test/arka_plan_test.mjs`: köprü kanıtı, süreçler arası yayın kilidi, bekleyen taslak.
+- `test/gercek_eklenti.mjs`: eklenti gerçek Chrome'a yüklenir (geçici profil, dış ağ kapalı, X sahte). `PENCERELI=1` gerçek pencereyle.
 - `eklenti/background.js` bağlantı ve pencere · `sayfa.js` sayfa içi işlevler · `popup.html`, `popup.js` durum penceresi
 - Kök: `XK_KOK` → exe'den yukarı `eklenti\manifest.json` → exe klasörü. Veri: `XK_VERI` → `kök\veri`.
 - `notlar/` araştırma ve muadil incelemesi
@@ -48,4 +50,9 @@ X (Twitter) için API'siz, yerel MCP sunucusu (Rust) + Chrome eklentisi. MCP ad�
 - Her komut son geçerlilik anını (`son`, 110 sn) taşır; eklenti kuyruktan alırken, `sayfa.js` `bas()` sonucu değiştiren her tıklamadan önce denetler. Yeni eylemde son tıklama `bas()` ile yapılır.
 - 0.5.2'de canlı denenmedi: yanıt penceresinde hedef denetimi (üstteki kart ya da adresteki `in_reply_to`), liste üyeliğinde profil denetimi.
 - Birkaç MCP süreci tek pencereyi paylaşır: gönderi hazırlanırken öbür sürecin çağrısı `[mesgul]` alır (en çok 30 sn sonra açılır).
+- İş penceresi bilerek normal ve odaksız açılır (Chrome 159'da sahte sayfayla ölçüldü): `state: 'minimized'` ile açılınca görüntü alanı 0x0 kalıp sonradan boyut verilemiyor, normal açıp küçültünce sayfa "hidden"; ikisinde de kaydırma yeni öğe getirmiyor. Boyutu ancak `debugger` izni verirdi, eklenmedi. Normal pencere başka pencerenin altındayken de "hidden" olur: `scroll`, `requestAnimationFrame` ve `IntersectionObserver` çalışmaz, liste ilk ekranda kalır; `topla` o zaman `uyari` döndürür.
+- Önceki oturum (Chrome 159, ölçüldü): "kaldığınız yerden devam edin" ayarında, başka normal pencere yokken açılan ilk **normal** pencereye Chrome eski sekmeleri yükler (`--app` ile başlatılmış olsa da) ve kullanıcının oturumu o pencereye bağlanır. `type: 'popup'` pencere oturuma girmez. X penceresi bu yüzden hep popup açılır; çizilmesi normal pencereyle aynıdır.
+- `profile.exit_type` "Crashed" iken ya da hiç yokken gizli başlatılmaz (`Durum::Cokmus`): geri yüklenebilir sekmeler kaybolur. "SessionEnded" (Windows kapanışı) güvenlidir. `restore_on_startup`, `Secure Preferences` dosyasındadır; ilke (policy) ile verilen değer okunmaz.
+- Gizli pencerede iki işaret durur: son kullanım anı ve son kullanan süreç. Çıkışta yalnız son kullanan (ya da son kullananı ölmüşse çıkan) kapatır; pencere numarası saklanmaz.
+- Chrome'u gizli başlatmada `--no-startup-window`, `background` izni, `about:blank` ve adresle açılış kullanılmaz (ilk ikisi ilke yüzünden çalışmıyor, sonrakiler kullanıcının sekmelerini gizli pencereye yüklüyor).
 - Antivirüs (büyük olasılıkla Kaspersky) imzasız exe'yi her açılışta ~20 sn bekletiyor. C derlemesi isteyen bağımlılık ekleme.

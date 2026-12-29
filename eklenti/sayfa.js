@@ -28,12 +28,56 @@
   const satirlar = (e) => (e?.innerText || '').split('\n').map((s) => s.trim()).filter(Boolean);
   const dugmeler = (kok) => hepsi(kok, 'button,[role="button"],[role="menuitem"]');
   const dugme = (kok, desen) => dugmeler(kok).find((b) => desen.test(ad(b)));
-  const tikla = async (kok, desen, ne, ms) => (await bekle(() => dugme(kok(), desen), ne, ms)).click();
-  // Sonucu değiştiren tıklama: çağıranın bekleme süresi dolduysa yapılmaz.
-  let sonAn = null;
-  function bas(e) {
-    if (sonAn && Date.now() > sonAn) throw new Hata('sure_doldu', 'komutun süresi doldu; tıklanmadı');
-    e.click();
+  async function tikla(sec, kok, desen, ne, ms) {
+    const pencere = await bekle(kok, ne, ms);
+    const e = await bekle(() => dugme(pencere, desen), ne, ms);
+    dogrula(kok() === pencere && desen.test(ad(e)));
+    sec(e, pencere);
+  }
+  const adresOku = () => document.location.pathname + (document.location.search || '');
+  // aria-hidden ve saydamlık bakılmaz: X menü açıkken alttaki yazma penceresini de aria-hidden yapabilir,
+  // çizilmeyen pencerede açılış canlandırması da saydam kalabilir.
+  const acik = (e) => e?.isConnected && !e.closest('[data-closed],[hidden]') && e.checkVisibility({ checkVisibilityCSS: true });
+  // Yazma penceresinin alt adımları adres değiştirebilir (/compose/post/schedule vb.); pencere ayrıca denetlenir.
+  const yazmaYolu = (a) => /^\/(compose|intent)\//.test(a);
+  const ayniAdres = (a, b) => a === b || (yazmaYolu(a) && yazmaYolu(b));
+  const hedefHatasi = () => new Hata('hedef_uyusmuyor', 'hedef veya açık pencere değişti; tıklanmadı');
+  const dogrula = (kosul) => { if (!kosul) throw hedefHatasi(); };
+  const ustKutu = () => kutular().at(-1);
+  const menuler = () => hepsi(document, '[role="menu"]').filter(acik);
+
+  // Her çağrı kendi hesabını, adresini ve süresini tutar. Doğrulama ile click arasında await yok.
+  function tiklama({ account, son, user, id, url }) {
+    const baslangic = adresOku();
+    return (e, hedef, pencere = null, adres = baslangic) => {
+      if (son != null && Date.now() > son) throw new Hata('sure_doldu', 'komutun süresi doldu; tıklanmadı');
+      if (!account || oturum()?.toLowerCase() !== account.toLowerCase()) throw new Hata('yanlis_hesap', 'açık X hesabı değişti; tıklanmadı');
+      if (engel()) throw new Hata('x_engeli', engel());
+      dogrula(ayniAdres(adresOku(), adres) && acik(e) && !e.disabled && e.getAttribute('aria-disabled') !== 'true');
+      if (url && id) dogrula(document.location.pathname.split('/status/')[1]?.split('/')[0] === id);
+      if (url && user && adres === baslangic) dogrula(acikProfil() === user.toLowerCase());
+      if (url && !id && !user) dogrula(ayniAdres(document.location.pathname, new URL(url).pathname));
+      const menu = menuler();
+      // Seçenek listeleri pencerenin dışında (portal) çizilebilir.
+      dogrula((ustKutu() || null) === pencere && (!pencere || pencere.contains(e) || !!e.closest('[role="menu"],[role="listbox"]')));
+      dogrula(!menu.length || (menu.length === 1 && menu[0].contains(e)));
+      dogrula(hedef());
+      e.click();
+    };
+  }
+
+  function yeniOnay(once, desen, user) {
+    const yeni = kutular().filter((k) => !once.has(k));
+    if (!yeni.length) return null;
+    const d = yeni[0];
+    dogrula(yeni.length === 1 && d === ustKutu());
+    const aday = dugmeler(d).filter((b) => acik(b) && b.getAttribute('role') !== 'menuitem' && desen.test(ad(b)));
+    dogrula(aday.length <= 1);
+    if (user) {
+      const kisiler = (ad(d) + ' ' + d.innerText).match(/@\w+/g) || [];
+      dogrula(kisiler.every((k) => k.toLowerCase() === '@' + user.toLowerCase()));
+    }
+    return aday[0];
   }
   const isaretli = (k) => !!k && (k.checked === true || k.getAttribute('aria-checked') === 'true');
 
@@ -44,7 +88,7 @@
   // Kapanış canlandırması süren pencere (data-closed) kapanmış sayılır.
   const diyaloglar = () => hepsi(document, '[role="dialog"]').filter((d) => d.getAttribute('data-closed') === null);
   const sonDiyalog = () => diyaloglar().at(-1);
-  const kutular = () => hepsi(document, '[role="alertdialog"],[role="dialog"]');
+  const kutular = () => hepsi(document, '[role="alertdialog"],[role="dialog"]').filter(acik);
   const yazma = () => diyaloglar().find((d) => d.querySelector('textarea'));
   const secici = () => diyaloglar().filter((d) => !d.querySelector('textarea') && d.querySelector('input')).at(-1);
   const alanlar = () => hepsi(yazma(), 'textarea');
@@ -129,6 +173,17 @@
     return tanindi ? r : null;
   }
 
+  // Pencere küçültülmüşse ya da başka pencerenin altındaysa Chrome sayfayı çizmez; kaydırma olayı da gelmez.
+  const ORTULU = "X penceresi küçültülmüş ya da başka pencerenin altında: Chrome sayfayı çizmediği için liste ilk ekranda kalmış olabilir, sonu sayma. Devamı için kullanıcı X penceresini öne getirsin, sonra yeniden okuyun";
+
+  // Metin anahtarları (zamanlanmışlar, gündem, bildirim) next içinde metni tekrarlamasın.
+  function imlec(k) {
+    if (k.length <= 40 && !k.includes('://')) return k;
+    let h = 2166136261;
+    for (let i = 0; i < k.length; i++) h = Math.imul(h ^ k.charCodeAt(i), 16777619);
+    return `~${k.length}-${h >>> 0}`;
+  }
+
   // Kaydırarak [anahtar, öğe] toplar. `after`: önceki yanıttaki son anahtar.
   async function topla(cikar, { limit, after }) {
     const gorulen = new Set();
@@ -141,7 +196,7 @@
         if (gorulen.has(k)) continue;
         gorulen.add(k);
         yeni++;
-        if (!gecildi) gecildi = k === after;
+        if (!gecildi) gecildi = k === after || imlec(k) === after;
         else if (secilen.length < limit) secilen.push([k, v]);
       }
       bos = yeni ? 0 : bos + 1;
@@ -149,9 +204,9 @@
       window.scrollBy(0, window.innerHeight * 0.9);
       await uyu(900);
     }
-    if (!gecildi) throw new Hata('imlec_yok', 'devam imleci listede bulunamadı (akış değişmiş olabilir); after vermeden yeniden okuyun');
+    if (!gecildi) throw new Hata('imlec_yok', document.hidden ? `devam imlecine ulaşılamadı. ${ORTULU}` : 'devam imleci listede bulunamadı (akış değişmiş olabilir); after vermeden yeniden okuyun');
     const devam = bos < 4 && secilen.length > 0;
-    return { count: secilen.length, next: devam ? secilen.at(-1)[0] : null, items: secilen.map(([, v]) => v) };
+    return { count: secilen.length, next: devam ? imlec(secilen.at(-1)[0]) : null, uyari: bos >= 4 && document.hidden ? ORTULU : undefined, items: secilen.map(([, v]) => v) };
   }
 
   // topla + boş/bulunamadı ayrımı: sıfır sonuç ancak X "boş" diyorsa kabul edilir.
@@ -202,7 +257,7 @@
       url: `https://x.com/${k.user}/status/${k.id}`,
       user: k.user,
       date: tarih(a, k),
-      text: tam ? metin : metin.slice(0, 1200),
+      text: tam ? metin : [...metin].slice(0, 480).join(''),
       stats: istatistikler(a),
       media: a.querySelector('video') ? 'video' : gorseller(a).length,
     };
@@ -239,15 +294,15 @@
     };
     if (after) {
       const r = await topla(cikar, { limit, after });
-      return { count: r.count, next: r.next, yanitlar: r.items };
+      return { count: r.count, next: r.next, uyari: r.uyari, yanitlar: r.items };
     }
-    const r = await topla(cikar, { limit: limit + 10 });
+    const r = await topla(cikar, { limit: Math.max(limit + 10, 20) });
     const i = r.items.findIndex((g) => g.url.endsWith(`/status/${id}`));
     if (i < 0) throw new Hata('bulunamadi', 'konuşmada istenen gönderi bulunamadı');
     const tumu = r.items.slice(i + 1);
     const yanitlar = tumu.slice(0, limit);
     const devam = yanitlar.length && (r.next || tumu.length > limit);
-    return { ust: r.items.slice(0, i), post: r.items[i], count: yanitlar.length, next: devam ? yanitlar.at(-1).url.split('/').at(-1) : null, yanitlar };
+    return { ust: r.items.slice(0, i), post: r.items[i], count: yanitlar.length, next: devam ? yanitlar.at(-1).url.split('/').at(-1) : null, uyari: devam ? undefined : r.uyari, yanitlar };
   }
 
   const TAKIPTE = /takip ediliyor|takibi bırak|(^|\s)following|unfollow/i;
@@ -266,7 +321,7 @@
       if (!h.querySelector(baglanti)) continue;
       for (let i = 0; i < 3 && h.parentElement && !h.parentElement.matches('main,section,[role="region"]') && takipDugmeleri(h.parentElement).length === 1; i++) h = h.parentElement;
       const s = satirlar(h);
-      sonuc.push([user.toLowerCase(), { user, name: s[0], text: s.join(' | ').slice(0, 300), i_follow: TAKIPTE.test(ad(b)), follows_you: SENI.test(h.innerText) }]);
+      sonuc.push([user.toLowerCase(), { user, name: s[0], text: s.join(' | '), i_follow: TAKIPTE.test(ad(b)), follows_you: SENI.test(h.innerText) }]);
     }
     return sonuc;
   }
@@ -322,7 +377,7 @@
       joined: s.find((x) => /tarihinde katıldı|^Joined /i.test(x)) || null,
       follows_you: SENI.test(bas.innerText),
       i_follow: dugmesi ? TAKIPTE.test(ad(dugmesi)) : null,
-      baslik: s.join(' | ').slice(0, 800),
+      baslik: s.join(' | '),
     };
   }
 
@@ -346,7 +401,7 @@
       .filter((l) => !l.closest('aside'))
       .map((l) => {
         const m = l.getAttribute('href').split('?')[0].match(desen);
-        return m && [m[1], { id: m[1], url: `https://x.com${m[0]}`, text: satirlar(l.innerText.trim() ? l : l.closest('[role="link"]')).join(' | ').slice(0, 300) }];
+        return m && [m[1], { id: m[1], url: `https://x.com${m[0]}`, text: satirlar(l.innerText.trim() ? l : l.closest('[role="link"]')).join(' | ') }];
       })
       .filter(Boolean);
   const LISTE_BAGLANTISI = baglantilar(/^\/i\/lists\/(\d+)$/);
@@ -374,7 +429,8 @@
     const adlar = secenekler().map(ad).filter((t) => !/^(Tüm Yer İşaretleri|All Bookmarks)$/i.test(t));
     await menuKapat();
     const folders = adlar.slice(0, args.limit).map((text) => ({ id: null, url: null, text }));
-    return { count: folders.length, next: null, folders, ...(adlar.length ? { not: 'X klasör bağlantısını menüde vermiyor; klasörü okumak için adresindeki numara gerekir.' } : { bos: true }) };
+    const kesik = adlar.length > folders.length && { toplam: adlar.length, uyari: 'Hepsi için limit değerini yükseltin.' };
+    return { count: folders.length, next: null, folders, ...kesik, ...(adlar.length ? { not: 'X klasör bağlantısını menüde vermiyor; klasörü okumak için adresindeki numara gerekir.' } : { bos: true }) };
   }
 
   const pinSayfasi = () => !!document.location?.pathname.startsWith('/i/chat/pin');
@@ -395,7 +451,7 @@
     }
   }
 
-  async function dm({ limit, full }) {
+  async function dm({ limit }) {
     const bul = () => {
       const m = hepsi(document, 'main [data-testid="messageEntry"],main [role="listitem"],main [role="row"]').filter(
         (e) => !e.closest('a,aside') && !e.querySelector('a[href^="/messages/"],a[href^="/i/chat/"]') && e.innerText.trim(),
@@ -409,7 +465,7 @@
       pinDenetle();
       throw new Hata('bulunamadi', 'mesaj bulunamadı (X arayüzü değişmiş olabilir)');
     }
-    const messages = m.slice(-limit).map((e) => satirlar(e).join(' | ').slice(0, full ? 4000 : 600));
+    const messages = m.slice(-limit).map((e) => satirlar(e).join(' | '));
     return { count: messages.length, not: 'Yalnız ekrana yüklenen son mesajlar.', messages };
   }
 
@@ -423,7 +479,7 @@
         const k = kalici(a) || kalici(a.closest('[role="link"]'));
         if (kalici(a) && istatistikler(a)) return [k.id, { tur: 'gonderi', ...gonderiOku(a, tam) }];
         const url = k ? `https://x.com/${k.user}/status/${k.id}` : null;
-        return [metin.slice(0, 160), { tur: 'bildirim', text: tam ? metin : metin.slice(0, 400), url }];
+        return [metin.slice(0, 160), { tur: 'bildirim', text: metin, url }];
       })
       .filter(Boolean);
 
@@ -446,7 +502,7 @@
   }
   const zamanliOgeleri = () => zamanliHucreleri().map(zamanliOku).map((z) => [`${z.time}\n${z.text}`, z]);
 
-  async function makaleOku({ after }) {
+  async function makaleOku({ after, full }) {
     const SECICI = 'h1,h2,h3,blockquote,li,pre,p,[data-block="true"]';
     const bloklar = () =>
       hepsi(document.querySelector('main article') || sutun(), SECICI).filter(
@@ -462,12 +518,14 @@
     const ON = { H1: '# ', H2: '## ', H3: '### ', LI: '- ', BLOCKQUOTE: '> ' };
     const metin = b.map((e) => (ON[e.tagName] || '') + e.innerText.trim()).join('\n\n');
     const bas = Number(after) || 0;
-    const PARCA = 20000;
+    // Parça boyu önizlemede 4000, full=true ile 20000. İmleç UTF-16 konumudur; vekil çifti bölünmez.
+    const parca = metin.slice(bas, bas + (full ? 20000 : 4000)).replace(/[\uD800-\uDBFF]$/, '');
     return {
       baslik: document.title.replace(/ \/ X$/, ''),
       uzunluk: metin.length,
-      next: bas + PARCA < metin.length ? String(bas + PARCA) : null,
-      text: metin.slice(bas, bas + PARCA),
+      next: bas + parca.length < metin.length ? String(bas + parca.length) : null,
+      ...(bas + parca.length < metin.length && { kisaltilmis: true }),
+      text: parca,
     };
   }
 
@@ -489,7 +547,7 @@
   async function oku(args) {
     const f = OKUYUCULAR[args.kind || 'gonderiler'];
     if (!f) throw new Hata('bilinmeyen_komut', `okuma türü: ${args.kind}`);
-    return f({ limit: 10, ...args });
+    return f({ limit: 5, ...args });
   }
 
   // --- Medya adresleri (indirmeyi eklenti yapar) ---
@@ -553,14 +611,26 @@
   function hedefDenetle(reply_id) {
     const gorulen = [gorunenHedef(), adrestekiHedef()].filter(Boolean);
     if (!reply_id) {
-      if (yanitKutusu() || adrestekiHedef()) throw new Hata('hedef_uyusmuyor', 'pencere bir gönderiye yanıt yazıyor, onaylanan bağımsız gönderi; gönderilmedi');
+      if (yanitKutusu() || gorulen.length) throw new Hata('hedef_uyusmuyor', 'pencere bir gönderiye yanıt yazıyor, onaylanan bağımsız gönderi; gönderilmedi');
       return;
     }
     if (!gorulen.length) throw new Hata('hedef_dogrulanamadi', 'yanıtlanan gönderi pencerede doğrulanamadı; gönderilmedi');
     if (gorulen.some((id) => id !== reply_id)) throw new Hata('hedef_uyusmuyor', 'penceredeki yanıt hedefi onaylanandan farklı; gönderilmedi');
   }
 
-  async function ac({ reply_id }) {
+  // Eklentinin aynı DOM'da yürüttüğü yayın adımlarını ilk pencereye bağla.
+  let taslak;
+  function pencereyiBagla(surec) {
+    const pencere = yazma();
+    dogrula(pencere && pencere === ustKutu());
+    taslak = { pencere, surec, adres: adresOku(), ilk: alanlar()[0] };
+  }
+  function ayniTaslak(surec) {
+    return taslak && taslak.pencere === yazma() && taslak.ilk === alanlar()[0] &&
+      taslak.surec === surec && ayniAdres(taslak.adres, adresOku());
+  }
+
+  async function ac({ reply_id, surec }) {
     await bekle(yazma, 'yazma penceresi');
     await uyu(800);
     // X kapatılan pencerenin anketini sonraki açılışta geri getirir.
@@ -572,6 +642,7 @@
       await bekle(() => gorunenHedef() || adrestekiHedef(), 'yanıtlanan gönderi', 8000).catch(() => null);
     }
     hedefDenetle(reply_id);
+    pencereyiBagla(surec);
     return { open: true };
   }
 
@@ -584,32 +655,33 @@
   const ALT = /^\+?\s*ALT$|Açıklama ekle|Açıklamayı düzenle|Add description|Edit description|Alternatif metin/i;
 
   // `sira`: penceredeki kaçıncı medya; `toplam`: o an penceredeki medya sayısı.
-  async function altYaz(sira, toplam, metin) {
+  async function altYaz(sec, sira, toplam, metin) {
     const altDugmeleri = () => hepsi(yazma(), 'a,button,[role="button"]').filter((b) => ALT.test(ad(b)));
     await bekle(() => altDugmeleri().length >= toplam, 'alt metin düğmesi', 8000);
     if (altDugmeleri().length !== toplam) throw new Hata('sayfa_hatasi', 'alt metin düğmeleri medya sayısıyla eşleşmiyor');
-    altDugmeleri()[sira].click();
+    sec(altDugmeleri()[sira]);
     const kutu = () => hepsi(document, '[role="dialog"] textarea').find((t) => /açıklama|description|alternatif/i.test(ad(t)));
     const k = await bekle(kutu, 'alt metin kutusu', 8000);
     degerYaz(k, metin);
     if (duzMetin(k.value) !== metin) throw new Hata('yazi_uyusmadi', 'alt metin kutusuna yazılan değer istenenle aynı değil');
-    await tikla(() => k.closest('[role="dialog"]'), /^(Kaydet|Bitti|Tamam|Save|Done)$/, 'alt metni kaydetme düğmesi', 6000);
+    await tikla(sec, () => k.closest('[role="dialog"]'), /^(Kaydet|Bitti|Tamam|Save|Done)$/, 'alt metni kaydetme düğmesi', 6000);
     await bekle(() => !kutu(), 'alt metin kaydı', 8000);
   }
 
   const HASSAS = { adult: /Çıplaklık|Yetişkin|Nudity|Adult/i, violence: /Şiddet|Violence/i, other: /Hassas|Diğer|Sensitive|Other/i };
   const BAYRAK = /İçerik uyarısı|Content warning/i;
 
-  async function hassasIsaretle(turler) {
-    if (!dugme(sonDiyalog(), BAYRAK)) await tikla(yazma, /^(Medyayı düzenle|Düzenle|Edit media|Edit)$/i, 'medya düzenleme düğmesi', 8000);
-    await tikla(sonDiyalog, BAYRAK, '"İçerik uyarısı" sekmesi', 8000);
+  async function hassasIsaretle(sec, turler) {
+    if (!dugme(sonDiyalog(), BAYRAK)) await tikla(sec, yazma, /^(Medyayı düzenle|Düzenle|Edit media|Edit)$/i, 'medya düzenleme düğmesi', 8000);
+    const duzenleyici = await bekle(() => dugme(sonDiyalog(), BAYRAK) && sonDiyalog(), 'medya düzenleyici', 8000);
+    await tikla(sec, () => duzenleyici, BAYRAK, '"İçerik uyarısı" sekmesi', 8000);
     for (const t of turler) {
       const kutu = () => hepsi(sonDiyalog(), '[role="checkbox"],input[type="checkbox"]').find((k) => HASSAS[t].test(ad(k) || ad(k.closest('label') || k.parentElement)));
       const k = await bekle(kutu, `içerik uyarısı kutusu (${t})`, 6000);
-      if (!isaretli(k)) k.click();
+      if (!isaretli(k)) sec(k, duzenleyici);
       await bekle(() => isaretli(kutu()), `içerik uyarısı işareti (${t})`, 4000);
     }
-    await tikla(sonDiyalog, /^(Kaydet|Bitti|Save|Done)$/, 'medya düzenlemeyi kaydetme düğmesi', 6000);
+    await tikla(sec, () => duzenleyici, /^(Kaydet|Bitti|Save|Done)$/, 'medya düzenlemeyi kaydetme düğmesi', 6000);
     await bekle(() => !dugme(sonDiyalog(), BAYRAK), 'medya düzenleyicinin kapanması', 8000);
   }
 
@@ -630,39 +702,39 @@
     return fark <= 15 && fark >= (istenen >= 1440 ? -75 : -15);
   }
 
-  async function anketSuresi(poll) {
+  async function anketSuresi(sec, poll) {
     const dakika = poll.days * 1440 + poll.hours * 60 + poll.minutes;
-    (await bekle(sureDugmesi, 'anket süresi düğmesi', 6000)).click();
-    await bekle(surePenceresi, 'anket süresi penceresi', 6000);
+    sec(await bekle(sureDugmesi, 'anket süresi düğmesi', 6000));
+    const takvim = await bekle(surePenceresi, 'anket süresi penceresi', 6000);
     const DILIM = 15 * 60000;
     const simdi = Date.now();
     let bitis = Math.ceil((simdi + dakika * 60000) / DILIM) * DILIM;
     if (bitis > simdi + 7 * 86400000) bitis -= DILIM; // X'in üst sınırı 7 gün
     const t = new Date(bitis);
-    await gunSec(surePenceresi, t.getFullYear(), t.getMonth() + 1, t.getDate());
+    await gunSec(sec, takvim, t.getFullYear(), t.getMonth() + 1, t.getDate());
     const saat = `${String(t.getHours()).padStart(2, '0')}:${String(t.getMinutes()).padStart(2, '0')}`;
     const secenek = hepsi(surePenceresi(), '[role="option"]').find((e) => saatOku(e.innerText) === saat);
     if (!secenek || secenek.disabled) throw new Hata('gecersiz_tarih', 'anket bitiş saati seçilemiyor');
-    secenek.click();
+    sec(secenek, takvim);
     await uyu(300);
-    await tikla(surePenceresi, /^(Bitti|Done)$/, 'anket süresini onaylama düğmesi', 6000);
+    await tikla(sec, () => takvim, /^(Bitti|Done)$/, 'anket süresini onaylama düğmesi', 6000);
     await bekle(() => !surePenceresi(), 'anket süresi penceresinin kapanması', 8000);
     await bekle(() => sureUyar(poll), 'anket süresinin uygulanması', 6000);
   }
 
-  async function anketYaz(poll) {
+  async function anketYaz(sec, poll) {
     const { options } = poll;
-    await tikla(yazma, /^(Anket ekle|Add poll|Anket|Poll)$/i, 'anket düğmesi', 8000);
+    await tikla(sec, yazma, /^(Anket ekle|Add poll|Anket|Poll)$/i, 'anket düğmesi', 8000);
     await bekle(() => anketKutulari().length >= 2, 'anket kutuları', 8000);
     while (anketKutulari().length < options.length) {
       const once = anketKutulari().length;
-      await tikla(yazma, /^(Seçenek ekle|Add (a )?choice|Add option)$/i, 'seçenek ekleme düğmesi', 6000);
+      await tikla(sec, yazma, /^(Seçenek ekle|Add (a )?choice|Add option)$/i, 'seçenek ekleme düğmesi', 6000);
       await bekle(() => anketKutulari().length > once, 'yeni seçenek kutusu', 6000);
     }
     anketKutulari().forEach((k, i) => degerYaz(k, options[i] ?? ''));
     // Yeni ankette 1 gün seçilidir; istenen süre buysa dokunulmaz.
     await bekle(sureDugmesi, 'anket süresi düğmesi', 6000);
-    if (anketDakikasi() !== poll.days * 1440 + poll.hours * 60 + poll.minutes) await anketSuresi(poll);
+    if (anketDakikasi() !== poll.days * 1440 + poll.hours * 60 + poll.minutes) await anketSuresi(sec, poll);
     await uyu(400);
     anketDenetle(poll);
   }
@@ -680,23 +752,34 @@
   };
   const yanitDugmesi = () => dugmeler(yazma()).find((b) => /yanıtlayabilir|can reply/i.test(ad(b)));
 
-  async function yanitKimi(kip) {
-    (await bekle(yanitDugmesi, '"kim yanıtlayabilir" düğmesi', 8000)).click();
+  async function yanitKimi(sec, kip) {
+    sec(await bekle(yanitDugmesi, '"kim yanıtlayabilir" düğmesi', 8000));
     const secenek = () => hepsi(document, '[role="menuitem"],[role="menuitemradio"],[role="option"]').find((m) => YANIT[kip][0].test(ad(m)));
-    (await bekle(secenek, 'yanıt seçeneği', 6000)).click();
+    sec(await bekle(secenek, 'yanıt seçeneği', 6000));
     await bekle(() => YANIT[kip][1].test(ad(yanitDugmesi())), 'yanıt seçiminin uygulanması', 6000);
   }
 
-  async function yaz({ reply_id, posts, poll, reply_control, sensitive }) {
+  function yazmaTiklamasi(bas, surec, reply_id) {
+    const ilk = taslak;
+    return (e, pencere = ilk.pencere) => bas(e, () => {
+      hedefDenetle(reply_id);
+      return ilk === taslak && ayniTaslak(surec);
+    }, pencere);
+  }
+
+  async function yaz({ reply_id, posts, poll, reply_control, sensitive, surec }, bas) {
     hedefDenetle(reply_id);
+    if (!taslak) pencereyiBagla(surec);
+    dogrula(ayniTaslak(surec));
+    const sec = yazmaTiklamasi(bas, surec, reply_id);
     for (const [i, p] of posts.entries()) {
       if (i > 0) {
-        await tikla(yazma, EKLE, 'zincire ekleme düğmesi');
+        await tikla(sec, yazma, EKLE, 'zincire ekleme düğmesi');
         await bekle(() => alanlar().length > i, 'zincirde yeni kutu');
       }
       const alan = alanlar()[i];
       alan.focus();
-      alan.click();
+      sec(alan);
       degerYaz(alan, p.text);
       if (p.files?.length) {
         const once = dosyaSayisi();
@@ -713,14 +796,14 @@
         giris.dispatchEvent(new Event('change', { bubbles: true }));
         await bekle(() => dosyaSayisi() >= once + p.files.length, 'medya ekleme', 30000);
         for (const [j, metin] of (p.alt || []).entries()) {
-          if (metin) await altYaz(once + j, once + p.files.length, metin);
+          if (metin) await altYaz(sec, once + j, once + p.files.length, metin);
         }
       }
       await uyu(500);
     }
-    if (sensitive?.length) await hassasIsaretle(sensitive);
-    if (poll) await anketYaz(poll);
-    if (reply_control) await yanitKimi(reply_control);
+    if (sensitive?.length) await hassasIsaretle(sec, sensitive);
+    if (poll) await anketYaz(sec, poll);
+    if (reply_control) await yanitKimi(sec, reply_control);
     return { written: posts.length };
   }
 
@@ -734,7 +817,8 @@
   }
 
   // Açık takvimde (`pencere`) günü seçer; zamanlama ve anket süresi aynı takvimi kullanır.
-  async function gunSec(pencere, yil, ay, gun) {
+  async function gunSec(sec, takvim, yil, ay, gun) {
+    const pencere = () => takvim;
     const TR = ['Ocak', 'Şubat', 'Mart', 'Nisan', 'Mayıs', 'Haziran', 'Temmuz', 'Ağustos', 'Eylül', 'Ekim', 'Kasım', 'Aralık'][ay - 1];
     const EN = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'][ay - 1];
     const ayBasligi = () => dugme(pencere(), new RegExp(`^(${TR}|${EN}) ${yil}$`));
@@ -742,24 +826,71 @@
     for (let i = 0; i < 24 && !ayBasligi(); i++) {
       const geri = dugme(pencere(), /^(Önceki ay|Previous month)$/);
       if (!geri || geri.disabled || geri.getAttribute('aria-disabled') === 'true') break;
-      geri.click();
+      sec(geri, takvim);
       await uyu(300);
     }
     for (let i = 0; i < 24 && !ayBasligi(); i++) {
-      dugme(pencere(), /^(Gelecek ay|Next month)$/)?.click();
+      const ileri = dugme(takvim, /^(Gelecek ay|Next month)$/);
+      if (!ileri || ileri.disabled) break;
+      sec(ileri, takvim);
       await uyu(300);
     }
     const gunDugmesi = dugmeler(pencere()).find((b) => ad(b).startsWith(`${gun} ${TR} ${yil}`) || ad(b).includes(`${EN} ${gun}, ${yil}`));
     if (!gunDugmesi || gunDugmesi.disabled) throw new Hata('gecersiz_tarih', 'bu tarih seçilemiyor');
-    gunDugmesi.click();
+    sec(gunDugmesi, takvim);
     await uyu(300);
   }
 
-  async function zamanla({ date, time }) {
+  // Yalnız yazma penceresinin kendi zamanlama özetini oku. Kartlardaki
+  // gönderi tarihleri, metne yazılmış saatler ve önceki seçim kanıt değildir.
+  function zamanDenetle(pencere, plan) {
+    const hata = () => { throw new Hata('zaman_uyusmuyor', 'son tarih, saat ve saat dilimi doğrulanamadı; gönderilmedi'); };
+    if (!plan || !/^\d{4}-\d\d-\d\d$/.test(plan.date) || !/^[0-9]{2}:[0-9]{2}$/.test(plan.time) ||
+        !/^[+-][0-9]{2}:[0-9]{2}$/.test(plan.timezone)) hata();
+    const { date, time, timezone } = plan;
+    const an = new Date(`${date}T${time}:00${timezone}`);
+    const dakika = Number(timezone.slice(1, 3)) * 60 + Number(timezone.slice(-2));
+    if (!Number.isFinite(+an) || -an.getTimezoneOffset() !== (timezone.startsWith('-') ? -dakika : dakika)) hata();
+    // Alıntı kartı (article ya da metin taşıyan bağlantı) ve yazılan metin kanıt değildir.
+    const uygun = (e) => acik(e) && !e.closest('article,textarea,[contenteditable="true"]') &&
+      !e.closest('[role="link"]')?.querySelector('article,[lang]');
+    const saatler = hepsi(pencere, 'time[datetime]').filter(uygun);
+    if (saatler.length > 1) hata();
+    if (saatler.length) {
+      const s = saatler[0].getAttribute('datetime');
+      if (!/^\d{4}-\d\d-\d\dT[0-9]{2}:[0-9]{2}(?::00(?:\.0+)?)?(?:Z|[+-][0-9]{2}:[0-9]{2})$/.test(s) ||
+          Date.parse(s) !== +an || (!s.endsWith('Z') && !s.endsWith(timezone))) hata();
+    }
+    const ozetler = hepsi(pencere, 'button,[role="button"],[aria-label],span,div')
+      .filter((e) => uygun(e) && ZAMANLI.test(ad(e)));
+    const satir = ozetler.filter((e) => !ozetler.some((o) => o !== e && e.contains(o)));
+    if (satir.length > 1 || (!satir.length && !saatler.length)) hata();
+    if (!satir.length) return;
+    // X özetinde gün adı, kısa ay adı ve ek bulunabilir. Onaylanan tarih ve tek saat dışında rakam kalmamalı.
+    const s = ad(satir[0]).replace(/(ÖÖ|ÖS|AM|PM)\s+(\d{1,2}[:.]\d{2})/i, '$2 $1');
     const [yil, ay, gun] = date.split('-').map(Number);
-    await tikla(yazma, /^(Gönderiyi zamanla|Schedule post)$/, 'zamanla düğmesi');
-    await bekle(secici, 'zamanlama penceresi');
-    await gunSec(secici, yil, ay, gun);
+    const adlar = ['tr-TR', 'en-US'].flatMap((dil) => ['long', 'short'].map((month) => new Intl.DateTimeFormat(dil, { month }).format(an)));
+    const A = `(?:${adlar.sort((x, y) => y.length - x.length).join('|')})\\.?`;
+    const tarih = new RegExp(`(?<!\\d)(?:0?${gun} ${A} ${yil}|${A} 0?${gun},? ${yil}|${date}|0?${gun}\\.0?${ay}\\.${yil})(?!\\d)`, 'i');
+    if (!tarih.test(s)) hata();
+    let kalan = s.replace(tarih, ' ');
+    const bolge = kalan.match(/(?:UTC|GMT)\s*([+-])(\d{1,2})(?::?(\d{2}))?/i);
+    if (bolge) {
+      if ((bolge[1] === '-' ? -1 : 1) * (bolge[2] * 60 + Number(bolge[3] || 0)) !== -an.getTimezoneOffset()) hata();
+      kalan = kalan.replace(bolge[0], ' ');
+    }
+    const saat = kalan.match(/\d{1,2}[:.]\d{2}(?:\s*(?:AM|PM|ÖÖ|ÖS))?/gi) || [];
+    if (saat.length !== 1 || saatOku(saat[0]) !== time || /\d/.test(kalan.replace(saat[0], ''))) hata();
+  }
+
+  async function zamanla({ date, time, surec }, bas) {
+    if (!taslak) pencereyiBagla(surec);
+    dogrula(ayniTaslak(surec));
+    const [yil, ay, gun] = date.split('-').map(Number);
+    const sec = yazmaTiklamasi(bas, surec);
+    await tikla(sec, yazma, /^(Gönderiyi zamanla|Schedule post)$/, 'zamanla düğmesi');
+    const takvim = await bekle(secici, 'zamanlama penceresi');
+    await gunSec(sec, takvim, yil, ay, gun);
     const saat = secici().querySelector('input');
     degerYaz(saat, time);
     saat.dispatchEvent(new FocusEvent('focusout', { bubbles: true }));
@@ -769,7 +900,8 @@
     // X geçersiz saati sessizce eski değere döndürebilir; yanlış saate zamanlanmasın.
     const yazilan = secici().querySelector('input').value;
     if (saatOku(yazilan) !== time) throw new Hata('gecersiz_tarih', `X saati "${yazilan}" yaptı, ${time} isteniyordu; zamanlanmadı`);
-    onay.click();
+    dogrula(secici() === takvim && takvim.querySelector('input') === saat);
+    sec(onay, takvim);
     await bekle(() => !secici(), 'zamanlama penceresinin kapanması', 8000);
     await bekle(() => dugme(yazma(), /^(Planla|Schedule)$/), 'zamanlamanın uygulanması', 8000);
     return { scheduled: `${date} ${time}` };
@@ -784,7 +916,7 @@
     return { ready: !!ana && !ana.disabled && ana.getAttribute('aria-disabled') !== 'true' };
   }
 
-  async function gonder({ reply_id, texts, files, scheduled, poll, reply_control }) {
+  async function gonder({ reply_id, texts, files, scheduled, schedule, poll, reply_control, surec }, bas) {
     // Tıklamadan önce penceredeki içerik onaylananla birebir karşılaştırılır.
     const yazili = alanlar().map((a) => duzMetin(a.value));
     if (JSON.stringify(yazili) !== JSON.stringify(texts.map(duzMetin))) throw new Hata('metin_uyusmuyor', 'penceredeki metin onaylanandan farklı; gönderilmedi');
@@ -795,7 +927,11 @@
     const ana = dugme(yazma(), ANA);
     if (!ana || ana.disabled) throw new Hata('sayfa_hatasi', 'gönder düğmesi hazır değil');
     if (!!scheduled !== /^(Planla|Schedule)$/.test(ad(ana))) throw new Hata('sayfa_hatasi', 'zamanlama durumu onaylanandan farklı; gönderilmedi');
-    bas(ana);
+    const pencere = yazma();
+    if (scheduled) zamanDenetle(pencere, schedule);
+    else if (schedule) throw new Hata('zaman_uyusmuyor', 'beklenmeyen zamanlama; gönderilmedi');
+    bas(ana, () => ayniTaslak(surec) && dugme(pencere, ANA) === ana, pencere);
+    taslak = null;
     return sonrasi(async () => {
       // Yalnız medyalı gönderide kutu zaten boştur; medyanın da gitmiş olması aranır.
       await bekle(() => !yazma() || (alanlar().every((a) => !a.value) && !dosyaSayisi()), 'gönderim onayı', 45000);
@@ -815,27 +951,34 @@
     return uyan[0];
   }
 
-  async function zamanliSil({ text, time }) {
+  async function zamanliSil({ text, time }, bas) {
     const ayni = (e) => {
       const z = zamanliOku(e);
       return z.text === text && z.time === time;
     };
     const hedef = () => zamanliHucreleri().filter(ayni);
     await bekle(() => hedef().length, 'zamanlanmış gönderi (önizlemeden sonra değişmiş olabilir)', 20000);
-    await tikla(sonDiyalog, /^(Düzenle|Edit)$/, '"Düzenle" düğmesi', 8000);
+    const pencere = sonDiyalog();
+    const duzenle = await bekle(() => dugme(pencere, /^(Düzenle|Edit)$/), '"Düzenle" düğmesi', 8000);
+    bas(duzenle, () => hedef().length === 1, pencere);
     await uyu(600);
-    const secili = () => hepsi(sonDiyalog(), '[role="checkbox"],input[type="checkbox"]').filter(isaretli);
+    const secili = () => hepsi(pencere, '[role="checkbox"],input[type="checkbox"]').filter(isaretli);
     if (hedef().length !== 1) throw new Hata('belirsiz_secim', 'aynı metin ve tarihte birden çok gönderi var; silinmedi');
     if (secili().length) throw new Hata('sayfa_hatasi', 'listede önceden seçili öğe var; silinmedi');
-    hedef()[0].click();
+    const satir = hedef()[0];
+    bas(satir, () => ayni(satir) && !secili().length, pencere);
     await bekle(() => secili().length === 1, 'seçim işareti', 6000);
     let hucre = secili()[0];
     while (hucre && !ZAMANLI.test(hucre.innerText)) hucre = hucre.parentElement;
     if (!hucre || !ayni(hucre)) throw new Hata('sayfa_hatasi', 'seçilen öğe istenen gönderi değil; silinmedi');
     const once = new Set(kutular());
-    await tikla(sonDiyalog, /^(Sil|Delete)$/, '"Sil" düğmesi', 6000);
-    const onay = () => kutular().filter((k) => !once.has(k)).flatMap(dugmeler).find((b) => /^(Sil|Delete)$/.test(ad(b)));
-    bas(await bekle(onay, 'silme onayı', 6000));
+    const secim = () => pencere.isConnected && !pencere.closest('[data-closed]') && pencere.contains(hucre) &&
+      secili().length === 1 && hucre.contains(secili()[0]) && ayni(hucre);
+    const sil = await bekle(() => dugme(pencere, /^(Sil|Delete)$/), '"Sil" düğmesi', 6000);
+    bas(sil, secim, pencere);
+    const onay = () => yeniOnay(once, /^(Sil|Delete)$/);
+    const uygula = await bekle(onay, 'silme onayı', 6000);
+    bas(uygula, () => secim() && onay() === uygula, ustKutu());
     return sonrasi(async () => {
       await bekle(() => !hedef().length, 'silme doğrulaması', 15000);
       return { deleted: true };
@@ -863,18 +1006,21 @@
 
   const DAHA = 'button[aria-label="Daha fazla"],button[aria-label="More"]';
 
-  async function sil({ id, text, account }) {
+  async function sil({ id, text, account }, bas) {
     const a = await kendiGonderisi(id, account);
     if (govde(a) !== text) throw new Hata('metin_uyusmuyor', 'gönderi metni önizlemedekinden farklı; silinmedi');
     const fazla = a.querySelector(DAHA);
     if (!fazla) throw new Hata('bulunamadi', 'gönderi menüsü bulunamadı; silinmedi');
-    fazla.click();
+    const hedef = () => makale(id) === a && kalici(a).user.toLowerCase() === account.toLowerCase() && govde(a) === text;
+    dogrula(!menuler().length);
+    bas(fazla, hedef);
     const SIL = /^(Sil|Delete)$/;
     const oge = await bekle(() => menuOgeleri().find((m) => SIL.test(m.innerText.trim())), 'menüde "Sil"', 6000);
-    oge.click();
-    const onayDugmesi = () => dugmeler(kutular().at(-1)).find((b) => b.getAttribute('role') !== 'menuitem' && SIL.test(ad(b)));
+    const once = new Set(kutular());
+    bas(oge, () => hedef() && menuOgeleri().includes(oge) && SIL.test(ad(oge)));
+    const onayDugmesi = () => yeniOnay(once, SIL);
     const onay = await bekle(onayDugmesi, 'silme onayı', 6000);
-    bas(onay);
+    bas(onay, () => hedef() && onayDugmesi() === onay, ustKutu());
     return sonrasi(async () => {
       await bekle(() => !onay.isConnected && !makale(id), 'silme doğrulaması', 15000);
       // X gönderiyi hemen kaldırıp sunucu reddederse geri getirebilir.
@@ -906,8 +1052,10 @@
     return degerler(await profilAlanlari());
   }
 
-  async function profilYaz({ eski, yeni }) {
+  async function profilYaz({ eski, yeni }, bas) {
     const alan = await profilAlanlari();
+    const pencere = alan.name.closest('[role="dialog"]');
+    const beklenen = { ...eski, ...yeni };
     if (Object.entries(degerler(alan)).some(([k, v]) => eski[k] !== v)) throw new Hata('profil_degismis', 'profil önizlemeden sonra değişmiş; kaydedilmedi');
     for (const [k, v] of Object.entries(yeni)) {
       if (!PROFIL[k]) throw new Hata('gecersiz_alan', `${k} düzenlenemez`);
@@ -917,7 +1065,9 @@
     if (Object.entries(yeni).some(([k, v]) => duzMetin(alan[k].value) !== v)) throw new Hata('yazi_uyusmadi', 'alana yazılan değer istenenle aynı değil; kaydedilmedi');
     const kaydet = dugme(alan.name.closest('[role="dialog"]') || document, /^(Kaydet|Save)$/);
     if (!kaydet || kaydet.disabled || kaydet.getAttribute('aria-disabled') === 'true') throw new Hata('bulunamadi', 'Kaydet düğmesi hazır değil; kaydedilmedi');
-    bas(kaydet);
+    bas(kaydet, () => Object.entries(alan).every(([k, el]) =>
+      el.isConnected && el.closest('[role="dialog"]') === pencere && document.querySelector(PROFIL[k]) === el &&
+      duzMetin(el.value) === beklenen[k]), pencere);
     return sonrasi(async () => {
       await bekle(() => !document.querySelector(PROFIL.name), 'profil kaydı', 20000);
       await uyu(2000);
@@ -926,7 +1076,7 @@
   }
 
   // ================= Tekil eylemler =================
-  const menuOgeleri = () => hepsi(document, '[role="menu"] [role="menuitem"]');
+  const menuOgeleri = () => menuler().flatMap((m) => hepsi(m, '[role="menuitem"]'));
 
   async function menuKapat() {
     (document.activeElement || document.body).dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', keyCode: 27, bubbles: true }));
@@ -935,9 +1085,11 @@
 
   // Menüden tek işlem. Açılışta yalnız tersi duruyorsa zaten yapılmıştır; tıklamadan sonra
   // menü yeniden açılıp tersinin göründüğü doğrulanır. `yap` ve `ters` etikete bakan işlevlerdir.
-  async function menudenYap(menuDugmesi, { yap, ters, onay }, ne) {
+  async function menudenYap(menuDugmesi, { yap, ters, onay }, ne, bas, hedef, user) {
     const ac = async () => {
-      (await bekle(menuDugmesi, `${ne}: menü düğmesi`, 20000)).click();
+      const acici = await bekle(menuDugmesi, `${ne}: menü düğmesi`, 20000);
+      dogrula(!menuler().length);
+      bas(acici, () => hedef() && menuDugmesi() === acici);
       await bekle(() => menuOgeleri().length, `${ne}: menü`, 6000);
     };
     const oge = (uyar) => menuOgeleri().find((m) => uyar(ad(m)));
@@ -948,13 +1100,17 @@
       return { done: true, already: true };
     }
     const once = new Set(kutular());
-    bas(oge(yap));
+    const secilen = oge(yap);
+    bas(secilen, () => hedef() && oge(yap) === secilen);
     return sonrasi(async () => {
       if (onay) {
         // Onay penceresi her sürümde çıkmıyor; çıkarsa basılır, sonuç aşağıda doğrulanır.
-        const dugmesi = () => kutular().filter((k) => !once.has(k)).flatMap(dugmeler).find((b) => onay.test(ad(b)));
-        const d = await bekle(dugmesi, 'onay', 3000).catch(() => null);
-        if (d) bas(d);
+        const dugmesi = () => yeniOnay(once, onay, user);
+        const d = await bekle(dugmesi, 'onay', 3000).catch((e) => {
+          if (e.code !== 'bulunamadi') throw e;
+          return null;
+        });
+        if (d) bas(d, () => hedef() && dugmesi() === d, ustKutu());
       }
       await uyu(1500);
       await ac();
@@ -1001,21 +1157,23 @@
   const profilBasligi = (user) =>
     hepsi(document, 'main span,main div').some((e) => !e.children.length && !e.closest('article,aside') && e.innerText.trim().toLowerCase() === `@${user.toLowerCase()}`);
 
-  async function listeUyeligi({ action, user, list }) {
+  async function listeUyeligi({ action, user, list }, bas) {
     const baska = () => new Hata('hedef_uyusmuyor', `açık profil @${user} değil; liste değiştirilmedi`);
     if (acikProfil() !== user.toLowerCase()) throw baska();
     await bekle(() => profilBasligi(user), `@${user} profil başlığı`, 20000);
-    (await bekle(profilMenusu, 'profil menüsü', 20000)).click();
+    const profil = () => acikProfil() === user.toLowerCase() && profilBasligi(user);
+    dogrula(!menuler().length);
+    bas(await bekle(profilMenusu, 'profil menüsü', 20000), profil);
     const oge = () => menuOgeleri().find((m) => /(add|remove).*list|list.*(ekle|çıkar)/i.test(ad(m)));
     const listelere = await bekle(oge, '"Listelere ekle/çıkar"', 6000);
     const etiketteki = ad(listelere).match(/@(\w+)/)?.[1];
     if (etiketteki && etiketteki.toLowerCase() !== user.toLowerCase()) throw baska();
-    listelere.click();
+    bas(listelere, () => profil() && oge() === listelere);
     const secenekler = () => hepsi(sonDiyalog(), '[role="checkbox"]');
     await bekle(() => secenekler().length, 'liste seçimi penceresi', 10000);
     // Seçim penceresi kendi adresini açar (/i/lists/add_member?user_id=NO): Kaydet'ten önce birebir aynısı aranır.
-    const adresOku = () => document.location.pathname + (document.location.search || '');
     const adres = adresOku();
+    const pencere = sonDiyalog();
     if (acikProfil() !== user.toLowerCase() && !adres.startsWith('/i/lists')) throw baska();
     await uyu(600);
     const isim = (k) => (satirlar(k)[0] || k.getAttribute('aria-label') || '').toLocaleLowerCase('tr');
@@ -1027,11 +1185,18 @@
       dugme(sonDiyalog(), /^(Kapat|Close)$/)?.click();
       return { done: true, already: true, user, list };
     }
-    uyan[0].click();
+    const onceki = secenekler().map((k) => [k, isim(k), isaretli(k)]);
+    const kontrol = (sonra) => {
+      const simdi = secenekler();
+      return sonDiyalog() === pencere && (profil() || document.location.pathname === '/i/lists/add_member') &&
+        simdi.length === onceki.length && onceki.every(([k, ad, deger], i) =>
+          k === simdi[i] && isim(k) === ad && isaretli(k) === (sonra && k === uyan[0] ? istenen : deger));
+    };
+    bas(uyan[0], () => kontrol(false), pencere, adres);
     await bekle(() => isaretli(uyan[0]) === istenen, 'liste işareti', 4000);
     const kaydet = await bekle(() => dugme(sonDiyalog(), /^(Kaydet|Save|Bitti|Done)$/), 'liste kaydetme düğmesi', 6000);
     if (adresOku() !== adres) throw baska();
-    bas(kaydet);
+    bas(kaydet, () => kontrol(true), pencere, adres);
     return sonrasi(async () => {
       await bekle(() => !secenekler().length, 'liste kaydı', 10000);
       return { done: true, user, list };
@@ -1045,7 +1210,7 @@
     bookmark: { bos: /^Yer işareti$|Yer işareti ekle$|(^|\. )Bookmark$/, dolu: /^(Yer işaretini kaldır|Remove Bookmark)$|Yer işareti eklendi$|(^|\. )Bookmarked$/ },
   };
 
-  async function takip(action, user) {
+  async function takip(action, user, bas) {
     // "(?!\w)": @ali aranırken @alice'in düğmesine basılmasın.
     const kim = new RegExp(`@${user}(?!\\w)`, 'i');
     const bul = (desen) => () => dugmeler(document.querySelector('main')).find((b) => kim.test(ad(b)) && desen.test(ad(b)) && !b.closest('aside'));
@@ -1056,31 +1221,40 @@
     await bekle(() => takipEt() || takipte() || istek(), 'takip düğmesi');
     if (action === 'follow') {
       if (takipte() || istek()) return { done: true, already: true, istek_beklemede: !!istek() };
-      bas(takipEt());
+      const d = takipEt();
+      bas(d, () => d === takipEt());
       await bekle(() => takipte() || istek(), 'takip onayı', 8000, 'belirsiz');
       if (istek()) return { done: true, istek_beklemede: true };
     } else {
       if (takipEt()) return { done: true, already: true };
       if (!takipte()) throw new Hata('istek_beklemede', 'takip isteği onay bekliyor; geri çekmek için X\'te elle iptal edin');
-      takipte().click();
-      bas(await bekle(() => dugme(document, /^(Takibi bırak|Unfollow)$/), 'takibi bırakma onayı', 6000));
+      const d = takipte();
+      const once = new Set(kutular());
+      bas(d, () => d === takipte());
+      const onay = () => yeniOnay(once, /^(Takibi bırak|Unfollow)$/, user);
+      const birak = await bekle(onay, 'takibi bırakma onayı', 6000);
+      bas(birak, () => d === takipte() && onay() === birak, ustKutu());
       await bekle(takipEt, 'takibi bırakma', 8000, 'belirsiz');
     }
     return { done: true };
   }
 
-  async function eylem(args) {
+  async function eylem(args, bas) {
     const { action, id, user, account } = args;
     if (user) {
-      if (action === 'follow' || action === 'unfollow') return takip(action, user);
-      if (action === 'list_add' || action === 'list_remove') return listeUyeligi(args);
+      if (action === 'follow' || action === 'unfollow') return takip(action, user, bas);
+      if (action === 'list_add' || action === 'list_remove') return listeUyeligi(args, bas);
       const is = kisiEylemi(action, user);
       if (!is) throw new Hata('bilinmeyen_komut', action);
-      return menudenYap(profilMenusu, is, action);
+      return menudenYap(profilMenusu, is, action, bas, () => profilBasligi(user), user);
     }
     if (GONDERI_MENUSU[action]) {
       if (action === 'pin' || action === 'unpin') await kendiGonderisi(id, account);
-      return menudenYap(gonderiMenusu(id), GONDERI_MENUSU[action], action);
+      const kart = await bekle(() => makale(id), 'gönderi', 20000);
+      const sahibi = kalici(kart).user;
+      const hedef = () => makale(id) === kart && kalici(kart).user === sahibi &&
+        (!['pin', 'unpin'].includes(action) || sahibi.toLowerCase() === account.toLowerCase());
+      return menudenYap(gonderiMenusu(id), GONDERI_MENUSU[action], action, bas, hedef);
     }
     const koy = !action.startsWith('un');
     const t = EYLEM[action.replace(/^un/, '')];
@@ -1089,10 +1263,18 @@
     const dolu = () => dugme(makale(id), t.dolu);
     await bekle(() => bos() || dolu(), 'eylem düğmesi', 20000);
     if (koy === !!dolu()) return { done: true, already: true };
-    bas(koy ? bos() : dolu());
+    const kart = makale(id);
+    const sahibi = kalici(kart).user;
+    const hedef = () => makale(id) === kart && kalici(kart).user === sahibi;
+    const sec = koy ? bos : dolu;
+    const d = sec();
+    dogrula(!menuler().length);
+    bas(d, () => hedef() && d === sec() && d.closest('article') === kart);
     if (t.koy) {
       const desen = koy ? t.koy : t.al;
-      bas(await bekle(() => dugmeler(document).find((b) => b.getAttribute('role') === 'menuitem' && desen.test(ad(b))), 'menü', 6000));
+      const oge = () => menuOgeleri().find((b) => desen.test(ad(b)));
+      const son = await bekle(oge, 'menü', 6000);
+      bas(son, () => hedef() && oge() === son);
     }
     await bekle(koy ? dolu : bos, 'işlem onayı', 8000, 'belirsiz');
     return { done: true };
@@ -1102,10 +1284,10 @@
 
   window.__xkopru = {
     async calistir(f, args) {
-      sonAn = args.son ?? null;
+      const bas = tiklama(args);
       try {
         if (f !== 'parca') await hesapDenetle(args.account, f);
-        const data = await islevler[f](args);
+        const data = await islevler[f](args, bas);
         // Yazma "oldu" görünse de X sınır uyarısı veriyorsa işlem geri alınmış olabilir.
         if (!OKUMA.includes(f) && engel()) throw new Hata('x_engeli', engel());
         return { ok: true, data };

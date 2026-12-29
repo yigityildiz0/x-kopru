@@ -40,7 +40,7 @@ test('gönderiler: sayısal istatistik, alt metin, kısaltma ve devam imleci', a
   assert.deepEqual(ilk.posts.map((p) => p.url), ['https://x.com/bir/status/1', 'https://x.com/iki/status/2']);
   assert.equal(ilk.next, '2');
   assert.deepEqual(ilk.posts[0].stats, { yanit: 2, yeniden: 5, begeni: 1234, yer_isareti: 3, goruntulenme: 10000 });
-  assert.equal(ilk.posts[0].text.length, 1200);
+  assert.equal(ilk.posts[0].text.length, 480);
   assert.equal(ilk.posts[0].kisaltilmis, true);
   assert.deepEqual([ilk.posts[0].media, ilk.posts[0].alt], [1, ['kedi']]);
   assert.equal(ilk.posts[0].date, '2026-12-01T10:00:00.000Z');
@@ -50,7 +50,15 @@ test('gönderiler: sayısal istatistik, alt metin, kısaltma ve devam imleci', a
   assert.equal(devam.next, null, 'sona gelindi');
   assert.deepEqual(devam.posts[0].stats, { yanit: 1, yeniden: 2, begeni: 1200, yer_isareti: 1, goruntulenme: 3000000 });
   assert.equal((await veri(s, { limit: 1, full: true })).posts[0].text.length, 1500);
+  assert.equal(devam.uyari, undefined);
   await hata(s, { after: '999' }, 'imlec_yok');
+
+  // Çizilmeyen pencerede liste uzamaz: yarım liste "son" diye sunulmaz.
+  s.document.hidden = true;
+  assert.match((await veri(s, { limit: 10 })).uyari, /öne getirsin/);
+  assert.equal((await veri(s, { limit: 2 })).uyari, undefined, 'istenen sayı dolmuşken uyarı verildi');
+  assert.match((await veri(s, { kind: 'zincir', id: '1', limit: 10 })).uyari, /öne getirsin/);
+  assert.match(await hata(s, { after: '999' }, 'imlec_yok'), /öne getirsin/);
 });
 
 // Aşağıdaki kurgular 28.12.2026'da canlı x.com'da görülen yapıyı taklit eder; içerik uydurmadır.
@@ -287,10 +295,14 @@ test('uzun makale: markdown ve devam imleci', async () => {
   assert.ok(m.text.startsWith('# Başlık\n\nparagraf\n\n- madde\n\n> alıntı\n\n'), m.text.slice(0, 60));
   assert.ok(!m.text.includes('düğme'));
   assert.equal(m.baslik, 'Deneme başlığı');
-  assert.equal(m.next, '20000');
-  const d = await veri(s, { kind: 'makale', after: m.next });
-  assert.equal(d.next, null);
-  assert.equal(m.text.length + d.text.length, m.uzunluk);
+  assert.equal(m.next, '4000');
+  assert.ok(m.kisaltilmis);
+  const d = await veri(s, { kind: 'makale', after: m.next, full: true });
+  assert.equal(d.next, '24000');
+  const e = await veri(s, { kind: 'makale', after: d.next });
+  assert.equal(e.next, null);
+  assert.equal(e.kisaltilmis, undefined);
+  assert.equal(m.text.length + d.text.length + e.text.length, m.uzunluk);
   await hata(sayfa(main(h('p', {}, 'tek'))), { kind: 'makale' }, 'bulunamadi');
 });
 
@@ -695,4 +707,140 @@ test('hesap kapısı: yazma işlevleri beklenen hesabı ister', async () => {
     assert.equal((await s.cagir(f, { account: 'baskasi' })).code, 'yanlis_hesap', f);
   }
   assert.equal((await s.cagir('oku', { account: 'baskasi' })).code, 'yanlis_hesap');
+});
+
+// Menü açıkken hesap, kaynak kart veya onay penceresi değişirse ikinci tıklama yok.
+test('silme yalnız özgün kart ve yeni tek onay penceresinde', async () => {
+  for (const senaryo of ['hesap', 'hedef', 'metin', 'pencere', 'adres', 'normal']) {
+    const onay = dugme('Sil', () => { kart.remove(); kutu.remove(); });
+    const kutu = h('div', { role: 'alertdialog' }, onay);
+    const sec = h('div', { role: 'menuitem', on: { click: () => {
+      menu.remove();
+      s.body.append(kutu);
+      if (senaryo === 'hesap') s.document.querySelector('nav a').setAttribute('href', '/baska');
+      if (senaryo === 'hedef') kart.querySelector('a[href*="/status/"]').setAttribute('href', '/baska/status/9');
+      if (senaryo === 'metin') kart.querySelector('[lang]').append('değişti');
+      if (senaryo === 'pencere') s.body.append(h('div', { role: 'dialog' }, dugme('Sil')));
+      if (senaryo === 'adres') s.document.location.pathname = '/home';
+    } } }, 'Sil');
+    const menu = h('div', { role: 'menu' }, sec);
+    const kart = tweet('deneme_x', 9, 'benim', { ek: [dugme('Daha fazla', () => s.body.append(menu))] });
+    const s = sayfa(main(kart), { yol: '/deneme_x/status/9' });
+    const r = await s.cagir('sil', { id: '9', text: 'benim', url: 'https://x.com/deneme_x/status/9' });
+    assert.equal(sec.tiklandi, 1, JSON.stringify(r));
+    assert.equal(r.ok, senaryo === 'normal', senaryo + JSON.stringify(r));
+    assert.equal(onay.tiklandi, Number(r.ok));
+  }
+});
+
+test('profil kaydı hesap, diğer alan ve pencereyi yeniden okur', async () => {
+  for (const durum of ['hesap', 'alan', 'pencere', 'normal']) {
+    const ad = h('input', { name: 'name', value: 'Ali' });
+    const bio = h('textarea', { name: 'description', on: { change: () => {
+      if (durum === 'hesap') s.document.querySelector('nav a').remove();
+      if (durum === 'alan') ad.value = 'Veli';
+      if (durum === 'pencere') s.body.append(h('div', { role: 'dialog' }, dugme('Kaydet')));
+    } } });
+    const kaydet = dugme('Kaydet', () => d.remove());
+    const d = h('div', { role: 'dialog' }, ad, bio, h('input', { name: 'url' }), h('input', { name: 'location' }), kaydet);
+    const s = sayfa(d, { yol: '/settings/profile' });
+    const r = await s.cagir('profilYaz', { eski: { name: 'Ali', bio: '', website: '', location: '' }, yeni: { bio: 'bio' } });
+    assert.equal(r.ok, durum === 'normal', JSON.stringify(r));
+    assert.equal(kaydet.tiklandi, Number(r.ok));
+  }
+});
+
+test('takibi bırakırken değişen hesap, düğme ve başka kişiye ait onay reddedilir', async () => {
+  for (const durum of ['hesap', 'hedef', 'kişi', 'normal']) {
+    const son = dugme('Unfollow', () => takip.setAttribute('aria-label', 'Follow @ali'));
+    const takip = dugme('Following @ali', () => {
+      s.body.append(h('div', { role: 'alertdialog' }, durum === 'kişi' ? '@veli' : '@ali', son));
+      if (durum === 'hesap') s.document.querySelector('nav a').setAttribute('href', '/baska');
+      if (durum === 'hedef') takip.setAttribute('aria-label', 'Following @veli');
+    });
+    const s = sayfa(main(takip), { yol: '/ali' });
+    const r = await s.cagir('eylem', { action: 'unfollow', user: 'ali', url: 'https://x.com/ali' });
+    assert.equal(r.ok, durum === 'normal', JSON.stringify(r));
+    assert.equal(son.tiklandi, Number(r.ok));
+  }
+});
+
+test('aynı metinli başka yazma penceresine gönderilmez', async () => {
+  const kutu = () => h('div', { role: 'dialog' }, h('textarea', { value: 'bir' }), dugme('Gönderi'));
+  const ilk = kutu();
+  const s = sayfa(ilk);
+  await veri(s, { posts: [{ text: 'bir' }] }, 'yaz');
+  ilk.remove();
+  const ikinci = kutu();
+  s.body.append(ikinci);
+  await hata(s, { texts: ['bir'], files: 0, scheduled: false }, 'hedef_uyusmuyor', 'gonder');
+  assert.equal(ikinci.querySelector('button').tiklandi, 0);
+});
+
+test('son Planla tıklaması öncesi tarih, saat, UTC farkı ve okunabilir özet zorunlu', async () => {
+  const dk = -new Date('2027-01-05T14:30').getTimezoneOffset();
+  const iki = (n) => String(n).padStart(2, '0');
+  const timezone = (dk < 0 ? '-' : '+') + iki(Math.floor(Math.abs(dk) / 60)) + ':' + iki(Math.abs(dk) % 60);
+  const schedule = { date: '2027-01-05', time: '14:30', timezone };
+  const saat = '2027-01-05T14:30:00' + timezone;
+  for (const durum of ['gün', 'saat', 'dilim', 'eksik', 'bozuk', 'eski komut', 'çelişki', 'normal', 'etiket']) {
+    const son = dugme('Planla', () => d.remove());
+    const ozet = h('time', { datetime: saat });
+    const d = h('div', { role: 'dialog' }, h('textarea'), ozet, son);
+    const s = sayfa(d);
+    await veri(s, { posts: [{ text: 'bir' }] }, 'yaz');
+    assert.equal((await veri(s, {}, 'hazir')).ready, true);
+    if (durum === 'gün') ozet.setAttribute('datetime', saat.replace('-05T', '-06T'));
+    if (durum === 'saat') ozet.setAttribute('datetime', saat.replace('14:30', '14:31'));
+    if (durum === 'bozuk') ozet.setAttribute('datetime', '??');
+    if (['eksik', 'etiket'].includes(durum)) ozet.remove();
+    if (durum === 'etiket') d.append(h('span', {}, '5 Ocak 2027 14:30 tarihinde gönderilecek'));
+    if (durum === 'çelişki') d.append(h('span', {}, '5 Ocak 2027 14:31 tarihinde gönderilecek'));
+    const plan = durum === 'dilim' ? { ...schedule, timezone: '+12:45' } : schedule;
+    const r = await s.cagir('gonder', { texts: ['bir'], files: 0, scheduled: true, schedule: durum === 'eski komut' ? undefined : plan });
+    assert.equal(r.ok, ['normal', 'etiket'].includes(durum), durum + JSON.stringify(r));
+    if (!r.ok) assert.equal(r.code, 'zaman_uyusmuyor');
+    assert.equal(son.tiklandi, Number(r.ok));
+  }
+});
+
+test('yazma alt adımı: adres değişse ve alttaki pencere aria-hidden olsa da aynı pencerede sürer', async () => {
+  const ana = dugme('Gönder');
+  let secici;
+  const planla = dugme('Planla', () => { secici.remove(); s.document.location.pathname = '/compose/post'; ana.setAttribute('aria-label', 'Planla'); });
+  const ac = dugme('Gönderiyi zamanla', () => {
+    s.document.location.pathname = '/compose/post/schedule';
+    pencere.setAttribute('aria-hidden', 'true');
+    secici = h('div', { role: 'dialog' }, dugme('Ocak 2027'), dugme('5 Ocak 2027 Salı'), h('input'), planla);
+    s.body.append(secici);
+  });
+  const pencere = h('div', { role: 'dialog' }, h('textarea'), ana, ac);
+  const s = sayfa(pencere, { yol: '/compose/post' });
+  assert.equal((await veri(s, { date: '2027-01-05', time: '14:30' }, 'zamanla')).scheduled, '2027-01-05 14:30');
+  assert.equal(planla.tiklandi, 1);
+});
+
+test('zamanlama özeti: gün adı ve kısa ay kabul edilir; farklı tarih ya da saat gönderilmez', async () => {
+  const dk = -new Date('2027-01-05T14:30').getTimezoneOffset();
+  const iki = (n) => String(n).padStart(2, '0');
+  const timezone = (dk < 0 ? '-' : '+') + iki(Math.floor(Math.abs(dk) / 60)) + ':' + iki(Math.abs(dk) % 60);
+  const schedule = { date: '2027-01-05', time: '14:30', timezone };
+  for (const [ozet, olur] of [
+    ['Will send on Tue, Jan 5, 2027 at 2:30 PM', true],
+    ["5 Oca 2027 Sal tarihinde, saat 14:30'da gönderilecek", true],
+    ['5 Ocak 2027 Salı, ÖS 2:30 tarihinde gönderilecek', true],
+    ['Will send on Tue, Jan 5, 2027 at 2:30 AM', false],
+    ['Will send on Wed, Jan 6, 2027 at 2:30 PM', false],
+    ['Will send on Tue, Jan 15, 2027 at 2:30 PM', false],
+    ["5 Oca 2028 tarihinde, saat 14:30'da gönderilecek", false],
+    ["5 Oca 2027 14:30 ve 6 Oca tarihinde gönderilecek", false],
+  ]) {
+    const son = dugme('Planla', () => d.remove());
+    const d = h('div', { role: 'dialog' }, h('textarea'), h('button', {}, h('span', {}, ozet)), son);
+    const s = sayfa(d);
+    await veri(s, { posts: [{ text: 'bir' }] }, 'yaz');
+    const r = await s.cagir('gonder', { texts: ['bir'], files: 0, scheduled: true, schedule });
+    assert.equal(r.ok, olur, ozet + JSON.stringify(r));
+    assert.equal(son.tiklandi, Number(olur), ozet);
+  }
 });

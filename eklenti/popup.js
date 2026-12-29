@@ -10,6 +10,7 @@ function goster({ kurulu, kapali, bagli }) {
         ? ['● Bağlı', 'Bu bilgisayardaki MCP sunucusu X penceresinde istenen işlemleri yapabilir.']
         : ['○ Bağlı değil', 'MCP sunucusu çalışmıyor ya da anahtar uyuşmuyor. Kendiliğinden yeniden dener.'];
   oge('durum').textContent = durum;
+  oge('durum').className = bagli && !kapali && kurulu ? 'bagli' : '';
   oge('aciklama').textContent = aciklama;
   oge('degistir').textContent = kapali ? 'Aç' : 'Kapat';
   oge('degistir').hidden = !kurulu;

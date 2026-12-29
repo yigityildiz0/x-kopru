@@ -22,21 +22,20 @@ const HASSAS: [&str; 3] = ["adult", "violence", "other"];
 
 #[derive(Serialize, Deserialize, schemars::JsonSchema, Clone, Default)]
 pub struct Parca {
-    /// Gönderi metni, birebir
     pub text: String,
-    /// Yerel dosya yolları: en çok 4 görsel ya da tek GIF/video
+    /// Yerel 1-4 görsel veya tek GIF/video
     #[serde(default)]
     pub media: Vec<String>,
-    /// Görsellerin alt metni, `media` ile aynı sırada ("" alt metinsiz); video için verilmez
+    /// Görsel sırasıyla, yoksa ""
     #[serde(default)]
     pub alt: Vec<String>,
 }
 
 #[derive(Serialize, Deserialize, schemars::JsonSchema, Clone)]
 pub struct Anket {
-    /// 2-4 seçenek, her biri en çok 25 karakter
+    /// 2-4 seçenek, en çok 25 karakter
     pub options: Vec<String>,
-    /// Süre: gün (0-7). Toplam süre 5 dakika ile 7 gün arasında; hiçbiri verilmezse 1 gün
+    /// Toplam 5 dk–7 gün, varsayılan 1 gün
     #[serde(default)]
     pub days: u32,
     #[serde(default)]
@@ -47,76 +46,59 @@ pub struct Anket {
 
 #[derive(Serialize, Deserialize, schemars::JsonSchema, Clone, Default)]
 pub struct HazirlaArg {
-    /// Tek eleman tek gönderi, birden çok eleman zincir (thread)
+    /// Tek veya zincir
     #[serde(default)]
     pub posts: Vec<Parca>,
-    /// Yanıtlanacak gönderinin bağlantısı
+    /// Yanıt URL
     pub reply_to: Option<String>,
-    /// Alıntılanacak gönderinin bağlantısı
+    /// Alıntı URL
     pub quote: Option<String>,
-    /// İleri tarih, yerel saat: "2026-12-30T10:30" (yalnız tek, yanıt ve anket olmayan gönderi)
+    /// Yerel YYYY-MM-DDTHH:MM, tek, yanıtsız ve anketsiz
     pub schedule_at: Option<String>,
-    /// Anket (yalnız tek, medyasız gönderi)
+    /// Tek, medyasız
     pub poll: Option<Anket>,
-    /// Kim yanıtlayabilir: everyone, following, verified, mentioned
+    /// everyone|following|verified|mentioned
     pub reply_control: Option<String>,
-    /// Hassas içerik işareti: adult, violence, other (yalnız tek gönderi, tek medya)
+    /// adult|violence|other, tek medya
     #[serde(default)]
     pub sensitive: Vec<String>,
-    /// x_draft ile kaydedilmiş yerel taslak; verilirse başka alan verilmez
+    /// Tek başına
     pub draft_id: Option<String>,
 }
 
 #[derive(Deserialize, schemars::JsonSchema, Default)]
 pub struct OkuArg {
-    /// "home", "@kullanici" (kart + gönderiler), gönderi bağlantısı (zincir + yanıtlar),
-    /// "search:kelime", "followers:@k", "following:@k", "notifications[:mentions|:verified]",
-    /// "bookmarks", "bookmarks:folders", "bookmarks:<klasör no>", "lists", "list:<no>",
-    /// "list:<no>:members", "dm", "dm:<konuşma bağlantısı>", "trends", "scheduled",
-    /// uzun makale bağlantısı (.../article/<no>)
+    /// home, @ad, gönderi/makale URL, search:sorgu, followers:@ad, following:@ad, notifications[:mentions|:verified], bookmarks[:folders|:no], lists, list:no[:members], dm[:konuşma URL], trends, scheduled
     pub target: String,
-    /// Kaç öğe (varsayılan 10, en çok 50)
+    /// 5 (en çok 50)
     pub limit: Option<u32>,
-    /// Devam imleci: önceki yanıttaki `next`
     pub after: Option<String>,
-    /// true: gönderi metinleri kısaltılmaz
     #[serde(default)]
     pub full: bool,
-    /// Arama: top, latest, people, media. Profil: posts, replies, media, likes
+    /// Arama top/latest/people/media, profil posts/replies/media/likes
     pub tab: Option<String>,
-    /// Arama: bu kullanıcıdan
     pub from: Option<String>,
-    /// Arama: bu kullanıcıya yanıt
     pub to: Option<String>,
-    /// Arama: bu tarihten beri (2026-01-31)
+    /// YYYY-MM-DD
     pub since: Option<String>,
-    /// Arama: bu tarihten önce
     pub until: Option<String>,
-    /// Arama: dil kodu (tr, en)
     pub lang: Option<String>,
-    /// Arama: yalnız bunları içeren (media, images, videos, links, replies)
+    /// media/images/videos/links/replies
     #[serde(default)]
     pub filter: Vec<String>,
-    /// Arama: dışarıda bırak (media, images, videos, links, replies, reposts)
+    /// filter veya reposts
     #[serde(default)]
     pub exclude: Vec<String>,
-    /// Arama: en az beğeni
     pub min_likes: Option<u32>,
-    /// Arama: en az yeniden gönderi
     pub min_reposts: Option<u32>,
-    /// Arama: en az yanıt
     pub min_replies: Option<u32>,
 }
 
 #[derive(Deserialize, schemars::JsonSchema)]
 pub struct ProfilArg {
-    /// Görünen ad (en çok 50 karakter, boş olamaz)
     pub name: Option<String>,
-    /// Biyografi (en çok 160 karakter); "" alanı boşaltır
     pub bio: Option<String>,
-    /// Konum (en çok 30 karakter); "" alanı boşaltır
     pub location: Option<String>,
-    /// Web sitesi (en çok 100 karakter); "" alanı boşaltır
     pub website: Option<String>,
 }
 
@@ -140,7 +122,7 @@ pub struct Gonderi {
 pub struct Taslak {
     pub gonderiler: Vec<Gonderi>,
     pub yanit: Option<String>,
-    pub zaman: Option<(String, String)>,
+    pub zaman: Option<Zaman>,
     /// Sayfaya giden biçim: {options, days, hours, minutes}
     pub anket: Option<Value>,
     pub yanit_kipi: Option<String>,
@@ -458,7 +440,7 @@ pub fn hedef_coz(a: &OkuArg, hesap: &str) -> Result<Hedef> {
     );
     ek["url"] = json!(url);
     ek["kind"] = json!(tur);
-    ek["limit"] = json!(a.limit.unwrap_or(10).clamp(1, 50));
+    ek["limit"] = json!(a.limit.unwrap_or(5).clamp(1, 50));
     ek["full"] = json!(a.full);
     if let Some(s) = &a.after {
         ek["after"] = json!(s);
@@ -546,7 +528,14 @@ fn dosya_coz(girdi: &str) -> Result<Dosya> {
     })
 }
 
-fn zaman_coz(s: &str) -> Result<(String, String)> {
+#[derive(Serialize, Debug, PartialEq)]
+pub struct Zaman {
+    pub date: String,
+    pub time: String,
+    pub timezone: String,
+}
+
+fn zaman_coz(s: &str) -> Result<Zaman> {
     let b = s.trim().as_bytes();
     let bicim = b.len() == 16
         && b.iter().enumerate().all(|(i, c)| match i {
@@ -557,15 +546,15 @@ fn zaman_coz(s: &str) -> Result<(String, String)> {
         });
     ensure!(bicim, "schedule_at biçimi: 2026-12-30T10:30");
     let s = s.trim();
-    let sayi = |a: usize, z: usize| s[a..z].parse::<u32>().unwrap_or(99);
-    ensure!(
-        (1..=12).contains(&sayi(5, 7))
-            && (1..=31).contains(&sayi(8, 10))
-            && sayi(11, 13) < 24
-            && sayi(14, 16) < 60,
-        "geçersiz tarih ya da saat: {s}"
-    );
-    Ok((s[..10].to_string(), s[11..].to_string()))
+    let yerel = chrono::NaiveDateTime::parse_from_str(&s.replace(' ', "T"), "%Y-%m-%dT%H:%M")
+        .ok()
+        .and_then(|t| t.and_local_timezone(chrono::Local).single())
+        .with_context(|| format!("geçersiz ya da belirsiz yerel tarih ve saat: {s}"))?;
+    Ok(Zaman {
+        date: s[..10].to_string(),
+        time: s[11..].to_string(),
+        timezone: yerel.offset().to_string(),
+    })
 }
 
 fn anket_coz(a: Anket) -> Result<Value> {
@@ -808,7 +797,7 @@ mod testler {
         let h = hedef_coz(&oku("https://x.com/a/status/12"), "").unwrap();
         assert_eq!(
             (h.args["id"].as_str(), h.args["limit"].as_u64()),
-            (Some("12"), Some(10))
+            (Some("12"), Some(5))
         );
     }
 
@@ -913,10 +902,10 @@ mod testler {
         };
         let t = kur(Some("2026-12-30T10:30"), None).unwrap();
         assert_eq!(t.gonderiler[0].metin, "selam\nhttps://x.com/i/status/99");
-        assert_eq!(
-            t.zaman,
-            Some(("2026-12-30".to_string(), "10:30".to_string()))
-        );
+        let z = t.zaman.unwrap();
+        assert_eq!((&*z.date, &*z.time), ("2026-12-30", "10:30"));
+        assert_eq!(z.timezone.len(), 6);
+        assert!(kur(Some("2027-02-29T10:30"), None).is_err());
         assert!(kur(Some("2026-13-01T10:30"), None).is_err());
         assert!(kur(Some("2026-12-30T10:30"), Some("https://x.com/a/status/1")).is_err());
         let mut ini = tek("selam");

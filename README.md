@@ -204,7 +204,7 @@ Cursor reads the same JSON from `.cursor\mcp.json` in your user folder. Any othe
 
 **Step 5. Restart and check**
 
-1. Close the assistant completely and open it again. Keep Chrome open.
+1. Close the assistant completely and open it again. Open Chrome for this check; later the bridge can start it by itself.
 2. Click the X Köprüsü icon in Chrome (it may be behind the puzzle-piece icon). It should say **● Bağlı**, which means *connected*:
 
    <img src="gorseller/ekran/popup-bagli.png" width="328" alt="The extension's status window: Bağlı, meaning connected, with a Kapat button that switches the extension off">
@@ -252,6 +252,10 @@ sequenceDiagram
 ```
 
 The extension opens a separate X window of its own and leaves your other tabs alone. If nothing happens for ten minutes, it closes that window, unless a draft is waiting there for you.
+
+**If Chrome is closed, the bridge starts it in the background by itself** (Windows) and closes the hidden window after 10 idle minutes or when the assistant quits. If you open Chrome meanwhile, your window opens as usual and is left alone. If Chrome is already open, nothing is started. To choose another Chrome profile or turn this off, see [KURULUM.md](KURULUM.md#auto-start).
+
+The X window opens without taking the keyboard, normally behind the window you are using. While it is minimized or completely covered, Chrome does not draw it, so a long list may stop at the first screen. The answer then carries a `uyari` (warning); bring the X window to the front and ask again.
 
 <details>
 <summary><b>Real output: what x_prepare returns for a two-post thread</b></summary>
@@ -386,7 +390,7 @@ JSON clients: add `"env": { "XK_SALT_OKUMA": "1" }` next to `command`. Codex: ad
 | `dm`, `dm:<conversation link>` | Conversations, latest messages of one conversation |
 | `trends`, `scheduled` | Trends, your scheduled posts |
 
-`limit` is 10 by default and 50 at most. Pass the returned `next` value as `after` to continue.
+`limit` is 5 by default and 50 at most. Pass the returned `next` value as `after` to continue.
 
 </details>
 
@@ -421,14 +425,14 @@ JSON clients: add `"env": { "XK_SALT_OKUMA": "1" }` next to `command`. Codex: ad
 | `XK_KOK` | Project folder, if `eklenti` is not next to or above the exe |
 | `XK_VERI` | Data folder (default `veri` in the project folder) |
 
-`eylem_arasi_sn` in `veri\ayar.json` sets the pause between writes in seconds.
+`eylem_arasi_sn` in `veri\ayar.json` sets the pause between writes in seconds. The `chrome` object there controls [starting Chrome automatically](KURULUM.md#auto-start).
 
 </details>
 
 <details>
 <summary><b>Architecture and development</b></summary>
 
-- `src/`: MCP server in Rust. `x.rs` tools, `girdi.rs` input checks, `kopru.rs` WebSocket bridge, `guvenlik.rs` breaker and log, `onay.rs` approvals.
+- `src/`: MCP server in Rust. `x.rs` tools, `girdi.rs` input checks, `kopru.rs` WebSocket bridge, `chrome.rs` starting Chrome hidden, `guvenlik.rs` breaker and log, `onay.rs` approvals.
 - `eklenti/`: Manifest V3 extension. `background.js` connection and window, `sayfa.js` the functions that run in the page.
 - Several assistants can be open at once. The first process takes the port, the others connect through it, and jobs wait their turn in the single X window.
 - The extension finds elements by role and label and stops with an error when it cannot find one, instead of clicking something else.
@@ -437,9 +441,11 @@ JSON clients: add `"env": { "XK_SALT_OKUMA": "1" }` next to `command`. Codex: ad
 cargo fmt --check
 cargo clippy --all-targets -- -D warnings
 cargo test
+cargo test -- --ignored
 node --test test/sayfa_test.mjs test/arka_plan_test.mjs
 cargo build --release
 node test/uctan_uca.mjs
+node test/gercek_eklenti.mjs
 ```
 
 These tests use a made-up X page. Passing them does not prove that the live site still looks the same.
@@ -454,7 +460,8 @@ These tests use a made-up X page. Passing them does not prove that the live site
 |---|---|
 | The assistant has no `x_` tools | Restart it completely. Check that the path in its settings is right. A slow antivirus check can exceed the start-up time limit; try once more |
 | PowerShell says running scripts is disabled | Write `claude.cmd` instead of `claude`, or `codex.cmd` instead of `codex`, in the same line |
-| `[eklenti_yok]` | Chrome is closed, or the extension is missing or switched off. Look at its status window |
+| `[eklenti_yok]` | Chrome was started or is already open, but the extension did not connect. The message names the profile it expects: check that the extension is loaded and on in that profile, or [change the profile](KURULUM.md#auto-start) |
+| `uyari` in a list answer | The X window was covered or minimized. Bring it to the front and ask again |
 | "Bağlı değil" does not go away | Run `x-kopru.exe kur` again, press the reload arrow on the extension's card, restart the assistant |
 | `[yanlis_hesap]` | Another account is signed in. Switch accounts in Chrome or run `kur --hesap` |
 | `[oturum_yok]` | Sign in to x.com in the Chrome profile that has the extension. X must be in English or Turkish |
@@ -692,7 +699,7 @@ Cursor aynı JSON'u kullanıcı klasöründeki `.cursor\mcp.json` dosyasından o
 
 **5. adım: Yeniden başlat ve denetle**
 
-1. Asistanı tümüyle kapatıp aç. Chrome açık kalsın.
+1. Asistanı tümüyle kapatıp aç. Bu denetim için Chrome'u da aç; sonrasında köprü onu kendisi başlatabilir.
 2. Chrome'da X Köprüsü simgesine tıkla (yapboz simgesinin altında olabilir). **● Bağlı** yazmalı:
 
    <img src="gorseller/ekran/popup-bagli.png" width="328" alt="Eklentinin durum penceresi: Bağlı yazısı ve eklentiyi kapatan Kapat düğmesi">
@@ -740,6 +747,10 @@ sequenceDiagram
 ```
 
 Eklenti kendine ayrı bir X penceresi açar, öbür sekmelerine dokunmaz. On dakika iş gelmezse o pencereyi kapatır; içinde seni bekleyen bir taslak varsa açık bırakır.
+
+**Chrome kapalıysa köprü onu arka planda kendisi başlatır** (Windows). Gizli pencereyi 10 dakika boş kalınca ya da asistan kapanınca kapatır. O sırada Chrome'u sen açarsan pencerene dokunulmaz. Chrome zaten açıksa hiçbir şey başlatılmaz. Başka bir Chrome profili seçmek ya da bu özelliği kapatmak için [KURULUM.md](KURULUM.md#kendiliginden) dosyasına bak.
+
+X penceresi klavyeyi almadan, normalde kullandığın pencerenin arkasında açılır. Küçültülmüşken ya da tümüyle örtülüyken Chrome onu çizmez, bu yüzden uzun bir liste ilk ekranda kalabilir. Yanıtta o zaman `uyari` alanı bulunur; X penceresini öne getirip yeniden iste.
 
 <details>
 <summary><b>Gerçek çıktı: iki gönderilik zincir için x_prepare ne döner</b></summary>
@@ -874,7 +885,7 @@ JSON kullanan istemcilerde `command` satırının yanına `"env": { "XK_SALT_OKU
 | `dm`, `dm:<konuşma bağlantısı>` | Konuşmalar, bir konuşmanın son mesajları |
 | `trends`, `scheduled` | Gündem, zamanlanmış gönderilerin |
 
-`limit` varsayılan olarak 10, en çok 50'dir. Kaldığın yerden sürdürmek için dönen `next` değerini `after` olarak ver.
+`limit` varsayılan olarak 5, en çok 50'dir. Kaldığın yerden sürdürmek için dönen `next` değerini `after` olarak ver.
 
 </details>
 
@@ -909,14 +920,14 @@ JSON kullanan istemcilerde `command` satırının yanına `"env": { "XK_SALT_OKU
 | `XK_KOK` | `eklenti` klasörü exe'nin yanında ya da üst klasörlerinde değilse proje klasörü |
 | `XK_VERI` | Veri klasörü (varsayılan: proje klasöründeki `veri`) |
 
-Yazmalar arasındaki bekleme, `veri\ayar.json` içindeki `eylem_arasi_sn` alanıyla saniye olarak ayarlanır.
+Yazmalar arasındaki bekleme, `veri\ayar.json` içindeki `eylem_arasi_sn` alanıyla saniye olarak ayarlanır. Aynı dosyadaki `chrome` nesnesi [Chrome'un kendiliğinden başlatılmasını](KURULUM.md#kendiliginden) belirler.
 
 </details>
 
 <details>
 <summary><b>Mimari ve geliştirme</b></summary>
 
-- `src/`: Rust ile yazılmış MCP sunucusu. `x.rs` araçlar, `girdi.rs` girdi denetimi, `kopru.rs` WebSocket köprüsü, `guvenlik.rs` devre kesici ve günlük, `onay.rs` onaylar.
+- `src/`: Rust ile yazılmış MCP sunucusu. `x.rs` araçlar, `girdi.rs` girdi denetimi, `kopru.rs` WebSocket köprüsü, `chrome.rs` Chrome'u gizli başlatma, `guvenlik.rs` devre kesici ve günlük, `onay.rs` onaylar.
 - `eklenti/`: Manifest V3 eklentisi. `background.js` bağlantı ve pencere, `sayfa.js` sayfada çalışan işlevler.
 - Aynı anda birkaç asistan açık olabilir. Portu ilk açılan süreç alır, ötekiler onun üzerinden bağlanır; işler tek X penceresinde sıraya girer.
 - Eklenti öğeleri rol ve etiketlerinden bulur. Aradığını bulamazsa başka bir yere tıklamaz, hata verip durur.
@@ -925,9 +936,11 @@ Yazmalar arasındaki bekleme, `veri\ayar.json` içindeki `eylem_arasi_sn` alanı
 cargo fmt --check
 cargo clippy --all-targets -- -D warnings
 cargo test
+cargo test -- --ignored
 node --test test/sayfa_test.mjs test/arka_plan_test.mjs
 cargo build --release
 node test/uctan_uca.mjs
+node test/gercek_eklenti.mjs
 ```
 
 Bu testler kurgu bir X sayfası kullanır. Geçmeleri, canlı sitenin hâlâ aynı göründüğünü kanıtlamaz.
@@ -942,7 +955,8 @@ Bu testler kurgu bir X sayfası kullanır. Geçmeleri, canlı sitenin hâlâ ayn
 |---|---|
 | Asistanda `x_` araçları yok | Asistanı tümüyle kapatıp aç. Ayarındaki yolun doğru olduğuna bak. Yavaş bir antivirüs denetimi açılış süresini aşabilir, bir kez daha dene |
 | PowerShell betik çalıştırmanın devre dışı olduğunu söylüyor | Aynı satırda `claude` yerine `claude.cmd`, `codex` yerine `codex.cmd` yaz |
-| `[eklenti_yok]` | Chrome kapalı, eklenti yüklü değil ya da kapatılmış. Durum penceresine bak |
+| `[eklenti_yok]` | Chrome başlatıldı ya da zaten açık ama eklenti bağlanmadı. İletide beklenen profil yazar: eklenti o profilde yüklü ve açık mı bak ya da [profili değiştir](KURULUM.md#kendiliginden) |
+| Liste yanıtında `uyari` | X penceresi örtülü ya da küçültülmüştü. Öne getirip yeniden iste |
 | "Bağlı değil" yazısı gitmiyor | `x-kopru.exe kur` komutunu yeniden çalıştır, eklenti kartındaki yenileme okuna bas, asistanı yeniden başlat |
 | `[yanlis_hesap]` | Başka bir hesap açık. Chrome'da hesap değiştir ya da `kur --hesap` çalıştır |
 | `[oturum_yok]` | Eklentinin yüklü olduğu Chrome profilinde x.com'a gir. X'in arayüzü Türkçe ya da İngilizce olmalı |

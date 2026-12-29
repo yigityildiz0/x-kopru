@@ -3,13 +3,19 @@
 <meta charset="utf-8">
 <title>X Köprüsü</title>
 <style>
-  body { width: 260px; margin: 0; padding: 14px; font: 14px/1.4 system-ui, sans-serif; background: #000; color: #fff; }
-  h1 { margin: 0 0 8px; font-size: 13px; font-weight: 400; color: #aaa; }
-  #durum { font-size: 18px; font-weight: 700; }
-  #aciklama { margin: 6px 0 12px; color: #ccc; overflow-wrap: anywhere; }
-  button { width: 100%; padding: 8px; border: 0; border-radius: 6px; font: inherit; font-weight: 600; background: #fff; color: #000; cursor: pointer; }
+@font-face { font-family: R; src: url("yazi/Rubik-Regular.ttf"); }
+@font-face { font-family: R; font-weight: 700; src: url("yazi/Rubik-Bold.ttf"); }
+body { width: 270px; margin: 0; padding: 16px; font: 14px/1.45 R, system-ui, sans-serif; background: #15110F; color: #F6EFE4; }
+header { display: flex; align-items: center; gap: 10px; }
+header img { border-radius: 7px; }
+h1 { margin: 0; font-size: 13px; font-weight: 400; color: #BFB3A6; }
+#durum { margin-top: 14px; font-size: 19px; font-weight: 700; }
+#durum.bagli { color: #38C6B4; }
+#aciklama { margin: 6px 0 14px; color: #C9BDAF; overflow-wrap: anywhere; }
+button { width: 100%; padding: 11px; border: 0; border-radius: 12px; font: 700 14px R, system-ui, sans-serif; background: #FF6A2B; color: #15110F; cursor: pointer; }
+button:focus-visible { outline: 3px solid #F6EFE4; outline-offset: 2px; }
 </style>
-<h1>X Köprüsü (yerel)</h1>
+<header><img src="simge-32.png" width="28" height="28" alt=""><h1>X Köprüsü (yerel)</h1></header>
 <div id="durum" role="status">Denetleniyor…</div>
 <div id="aciklama"></div>
 <button id="degistir" type="button" hidden></button>

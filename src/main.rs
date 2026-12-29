@@ -1,5 +1,7 @@
 //! X Köprüsü: X (Twitter) için API'siz, yerel MCP sunucusu. Toplu otomasyon bilerek yoktur.
 
+mod chrome;
+mod cikti;
 mod depo;
 mod girdi;
 mod guvenlik;
@@ -23,7 +25,9 @@ async fn main() -> Result<()> {
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     match args[..] {
         [] => {
-            let sunucu = x::Mcp::yeni(depo::ayar()?);
+            let ayar = depo::ayar()?;
+            let chrome_ayari = ayar.chrome.clone();
+            let sunucu = x::Mcp::yeni(ayar);
             // Eklenti erken bağlanabilsin diye köprü ilk araç çağrısını beklemez;
             // köprü gecikirse MCP el sıkışması da beklemez.
             let kopru = sunucu.clone();
@@ -32,7 +36,10 @@ async fn main() -> Result<()> {
                     eprintln!("köprü henüz kurulamadı: {e}");
                 }
             });
-            sunucu.serve(stdio()).await?.waiting().await?;
+            let sonuc = sunucu.serve(stdio()).await?.waiting().await;
+            // Köprünün gizli başlattığı Chrome, sunucu kapanınca açık kalmasın.
+            tokio::task::spawn_blocking(move || chrome::cikarken_kapat(&chrome_ayari)).await?;
+            sonuc?;
         }
         ["kur"] => kur(None)?,
         ["kur", "--hesap", ad] => kur(Some(ad))?,
